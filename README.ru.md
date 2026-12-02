@@ -166,3 +166,16 @@ python scripts/phone_call.py get <id>
 - Форма opencode может не отображаться в клиенте-приложении, хотя доступна по API; ответ на неё работает по телефону через мост.
 - Распознавание речи работает на CPU (модель `small`); качество зависит от микрофона трубки.
 - Проект тестировался на одной конфигурации (7911G, прошивка SIP 9.2, Windows 10 LTSC).
+
+## Благодарности
+
+- [opencode](https://opencode.ai): агент для кода, которым управляет этот проект.
+- [Asterisk](https://www.asterisk.org) и его интерфейс ARI: АТС и управление звонками.
+- [Silero TTS](https://github.com/snakers4/silero-models): голоса синтеза речи (русский и английский).
+- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) и [OpenAI Whisper](https://github.com/openai/whisper): распознавание речи.
+- [Piper](https://github.com/rhasspy/piper): запасные голоса.
+- [RVC](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI): преобразование голоса.
+- [ntfy](https://ntfy.sh): push-уведомления.
+- [Impeccable](https://github.com/pbakaus/impeccable), автор Paul Bakaus: подход к дизайну переработанной панели управления (Apache 2.0).
+- [claude-call](https://github.com/caiovicentino/claude-call) и [claude-phone](https://github.com/risingpower/claude-phone): идеи голосовой почты, оператора и ожидания на линии во время долгих задач. Их код здесь не используется.
+- Телефоны Cisco 7911 и стек PJSIP в Asterisk, которые обеспечивают телефонную часть.

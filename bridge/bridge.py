@@ -451,7 +451,7 @@ async def inline_ask(live, factory):
     return await done
 
 
-async def permission_watcher(ari, sid, pname, title, stop, jid, live=None):
+async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=frozenset()):
     tries = {}
     while not stop.is_set():
         try:
@@ -461,6 +461,8 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None):
             perms = []
         for p in perms:
             rid = p["id"]
+            if rid in skip:
+                continue
             if tries.get(rid, 0) >= 3:
                 continue
             tries[rid] = tries.get(rid, 0) + 1
@@ -479,6 +481,8 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None):
             forms = []
         batch = []
         for f in forms:
+            if f["id"] in skip:
+                continue
             k = "f:" + f["id"]
             if tries.get(k, 0) >= 3:
                 try:
@@ -509,6 +513,23 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None):
             pass
 
 
+async def leftover_ids(sid):
+    """Разрешения и формы, уже висящие в сессии до запуска задачи: они не относятся к этому запросу."""
+    try:
+        perms = await oc.list_permissions(sid)
+        forms = await oc.list_forms(sid)
+    except Exception as e:
+        log("leftover check failed:", repr(e))
+        return frozenset()
+    return frozenset(x["id"] for x in list(perms) + list(forms))
+
+
+async def pending_for_job(sid, skip):
+    perms = [p for p in await oc.list_permissions(sid) if p["id"] not in skip]
+    forms = [f for f in await oc.list_forms(sid) if f["id"] not in skip]
+    return perms or forms
+
+
 async def run_job(ari, project, session, text, cfg=None, live=None):
     jid = uuid.uuid4().hex[:8]
     pname = project_name(project["canonical"])
@@ -528,13 +549,14 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
             except Exception as e:
                 log("apply settings failed (continuing with session defaults):", repr(e))
         log("prompt ->", pname, sid, repr(text))
+        skip = await leftover_ids(sid)
         await oc.send_prompt(sid, agent_hint() + text)
         jobs[jid]["state"] = tv("state.working")
-        watcher = asyncio.create_task(permission_watcher(ari, sid, pname, title, stop, jid, live))
+        watcher = asyncio.create_task(permission_watcher(ari, sid, pname, title, stop, jid, live, skip))
         done = True
         while True:
             done = await oc.wait_idle(sid)
-            if not done or not (await oc.list_permissions(sid) or await oc.list_forms(sid)):
+            if not done or not await pending_for_job(sid, skip):
                 break
             await asyncio.sleep(3)
         answer = await oc.last_assistant_text(sid) if done else tv("job.timeout")

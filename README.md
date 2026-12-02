@@ -166,3 +166,16 @@ python scripts/phone_call.py get <id>
 - Speech recognition runs on the CPU (the `small` model); quality depends on the handset microphone. English recognition with Whisper `small` works but is weaker with a strong accent.
 - The pronunciation dictionary, Yandex and RVC are for Russian only.
 - The project was tested on one configuration (7911G, SIP firmware 9.2, Windows 10 LTSC).
+
+## Acknowledgments
+
+- [opencode](https://opencode.ai): the coding agent this project controls.
+- [Asterisk](https://www.asterisk.org) and its ARI interface: the phone exchange and call control.
+- [Silero TTS](https://github.com/snakers4/silero-models): the speech synthesis voices (Russian and English).
+- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [OpenAI Whisper](https://github.com/openai/whisper): speech recognition.
+- [Piper](https://github.com/rhasspy/piper): the fallback voices.
+- [RVC](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI): voice conversion.
+- [ntfy](https://ntfy.sh): push notifications.
+- [Impeccable](https://github.com/pbakaus/impeccable) by Paul Bakaus: the design vocabulary behind the redesigned control panel (Apache 2.0).
+- [claude-call](https://github.com/caiovicentino/claude-call) and [claude-phone](https://github.com/risingpower/claude-phone): the ideas for voicemail, the operator line, and staying on the line during long tasks. Their code is not used here.
+- Cisco 7911 phones and the Asterisk PJSIP stack that make the phone side work.
