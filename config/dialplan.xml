@@ -1,0 +1,7 @@
+<DIALTEMPLATE>
+  <TEMPLATE MATCH="3.." Timeout="0" User="Phone"/>
+  <TEMPLATE MATCH="2.." Timeout="0" User="Phone"/>
+  <TEMPLATE MATCH="5.." Timeout="0" User="Phone"/>
+  <TEMPLATE MATCH="0" Timeout="0" User="Phone"/>
+  <TEMPLATE MATCH="" Timeout="2" User="Phone" Rewrite="200"/>
+</DIALTEMPLATE>

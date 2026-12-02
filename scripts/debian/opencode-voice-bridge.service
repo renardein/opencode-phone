@@ -1,0 +1,21 @@
+[Unit]
+Description=opencode voice: мост Asterisk <-> opencode + панель управления
+After=network-online.target asterisk.service opencode-voice-tts.service
+Wants=network-online.target asterisk.service opencode-voice-tts.service
+
+[Service]
+User=@USER@
+Group=asterisk
+WorkingDirectory=@APP_DIR@/bridge
+Environment=PYTHONUNBUFFERED=1
+Environment=AUDIO_DIR=@DATA_DIR@/audio
+Environment=BRIDGE_LOG=@APP_DIR@/bridge.log
+ExecStart=@APP_DIR@/bridge/.venv/bin/python bridge.py
+StandardOutput=append:@APP_DIR@/bridge.log
+StandardError=append:@APP_DIR@/bridge.err
+Restart=always
+RestartSec=5
+UMask=0002
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+# Окружение сервера озвучки: bridge/.tts-venv (Python 3.12)
+# PyTorch ставится отдельно под вашу видеокарту, например:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+aiohttp
+numpy
+soundfile
+six
+scipy       # нужен пакету модели Silero v5
+# RVC (преобразование в другой голос), необязательно:
+git+https://github.com/uziproj/rvc.git

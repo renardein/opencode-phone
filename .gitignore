@@ -1,0 +1,39 @@
+# окружения и кэши
+.venv/
+.tts-venv/
+__pycache__/
+*.pyc
+
+# тяжёлые модели (скачиваются отдельно, см. README)
+bridge/models/
+bridge/rvc_work/
+
+# сгенерированное аудио
+audio/
+
+# логи
+*.log
+*.err
+
+# секреты и рабочие конфиги, созданные scripts/init_config.py
+config/pjsip.conf
+config/ari.conf
+config/pjsip_notify_mwi.conf
+config/SEP*.cnf.xml
+
+# личные данные и состояние во время работы
+bridge/settings.json
+bridge/bindings.json
+bridge/voice.json
+bridge/agent.json
+bridge/pron.json
+bridge/state.json
+bridge/history.jsonl
+bridge/history.jsonl.tmp
+
+# прочее
+*.tmp
+.opencode/
+
+# ������ Docker-�������
+data/

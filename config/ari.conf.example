@@ -1,0 +1,9 @@
+[general]
+enabled=yes
+pretty=yes
+
+[opencode]
+type=user
+read_only=no
+password=__ARI_PASSWORD__
+password_format=plain

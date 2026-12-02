@@ -1,0 +1,7 @@
+# Основное окружение: bridge/.venv (Python 3.12)
+aiohttp
+faster-whisper
+numpy
+soundfile
+num2words    # числа словами перед озвучкой
+piper-tts    # фонемизатор для транслитерации английских слов и запасной голос

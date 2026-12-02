@@ -1,0 +1,1344 @@
+import asyncio
+import difflib
+import json
+import os
+import re
+import sys
+import time
+import uuid
+
+import aiohttp
+import aiohttp.web
+
+sys.stdout.reconfigure(encoding="utf-8")
+
+if os.environ.get("LOG_TEE"):
+    from config import LOG_FILE as _LOG_FILE
+
+    class _Tee:
+        def __init__(self, stream, path):
+            self._stream = stream
+            self._file = open(path, "a", encoding="utf-8", buffering=1)
+
+        def write(self, s):
+            self._stream.write(s)
+            self._file.write(s)
+
+        def flush(self):
+            self._stream.flush()
+            self._file.flush()
+
+        def __getattr__(self, name):
+            return getattr(self._stream, name)
+
+    sys.stdout = _Tee(sys.stdout, _LOG_FILE)
+
+import agentcalls
+import agentcfg
+import bindings
+import history
+import mwi
+import oc
+import settings
+import speech
+import webui
+import xmlsrv
+from i18n import agent_hint, plural, tv, voice_lang
+from config import AUDIO_DIR_WIN, AUDIO_DIR_WSL, DATA_DIR, PROJECT_ALIASES
+
+STATE = os.path.join(DATA_DIR, "state.json")
+STARTED = time.time()
+STATUS = {"ari": False}
+playbacks = {}
+queues = {}
+recordings = {}
+callctx = {}
+perm_ctx = {}
+form_ctx = {}
+batch_ctx = {}
+pending = {}
+jobs = {}
+tts_lock = asyncio.Lock()
+pc_lock = asyncio.Lock()
+phone_lock = asyncio.Lock()
+delivery_q = asyncio.Queue()
+agent_q = asyncio.Queue()
+
+STATIC_NAMES = (
+    "ack", "ack_live", "working", "later", "empty", "failed", "noproj", "nocode",
+    "listen", "okay", "nomsg", "novm", "unavail", "retry", "giveup",
+)
+
+
+def static_texts():
+    return {n: tv("st." + n) for n in STATIC_NAMES}
+
+
+def static_audio(name):
+    """Имя файла статической фразы на языке голоса (английские хранятся с суффиксом _en)."""
+    return name + "_en" if name in STATIC_NAMES and voice_lang() == "en" else name
+
+
+class Hangup(Exception):
+    pass
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def load_state():
+    try:
+        with open(STATE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_state(s):
+    with open(STATE, "w", encoding="utf-8") as f:
+        json.dump(s, f, ensure_ascii=False)
+
+
+def project_name(canonical):
+    base = os.path.basename(canonical.rstrip("\\/")) or canonical
+    return PROJECT_ALIASES.get(base, base)
+
+
+def short(text, n=45):
+    text = re.sub(r"\s+", " ", text or "").strip()
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0]
+
+
+class Ari:
+    def __init__(self, http):
+        self.http = http
+
+    @property
+    def auth(self):
+        return aiohttp.BasicAuth(settings.get("ari_user"), settings.get("ari_pass"))
+
+    @property
+    def base(self):
+        return settings.get("ari_url")
+
+    async def post(self, path, _body=None, **params):
+        async with self.http.post(f"{self.base}/ari{path}", params=params, json=_body, auth=self.auth) as r:
+            data = await r.text()
+            if r.status >= 300:
+                raise RuntimeError(f"ARI {path} {r.status}: {data[:200]}")
+            return json.loads(data) if data else {}
+
+    async def delete(self, path):
+        async with self.http.delete(f"{self.base}/ari{path}", auth=self.auth) as r:
+            await r.read()
+
+    async def get_bytes(self, path):
+        async with self.http.get(f"{self.base}/ari{path}", auth=self.auth) as r:
+            if r.status >= 300:
+                raise RuntimeError(f"ARI {path} {r.status}")
+            return await r.read()
+
+    async def start_play(self, cid, name):
+        pb = await self.post(f"/channels/{cid}/play", media=f"sound:{AUDIO_DIR_WSL}/{static_audio(name)}")
+        fut = asyncio.get_running_loop().create_future()
+        playbacks[pb["id"]] = fut
+        return pb["id"], fut
+
+    async def play(self, cid, name):
+        pid, fut = await self.start_play(cid, name)
+        try:
+            await asyncio.wait_for(fut, 180)
+        finally:
+            playbacks.pop(pid, None)
+
+    async def hangup(self, cid):
+        try:
+            await self.delete(f"/channels/{cid}")
+        except Exception:
+            pass
+
+
+async def play_barge(ari, cid, name):
+    """Проигрывает запись; любая нажатая цифра прерывает её. Возвращает True, если прервали."""
+    q = queues.get(cid)
+    while q is not None and not q.empty():
+        q.get_nowait()
+    pid, fut = await ari.start_play(cid, name)
+    getter = asyncio.ensure_future(q.get()) if q is not None else None
+    waiting = {fut} | ({getter} if getter else set())
+    try:
+        await asyncio.wait(waiting, timeout=180, return_when=asyncio.FIRST_COMPLETED)
+        if getter is not None and getter.done():
+            if getter.result() == "HANGUP":
+                raise Hangup()
+            try:
+                await ari.delete(f"/playbacks/{pid}")
+            except Exception:
+                pass
+            return True
+        return False
+    finally:
+        playbacks.pop(pid, None)
+        if getter is not None and not getter.done():
+            getter.cancel()
+
+
+async def say(ari, cid, text):
+    async with tts_lock:
+        name, _ = await speech.synth_cached(text)
+    return name
+
+
+async def ask(ari, cid, text, timeout=7):
+    q = queues[cid]
+    while not q.empty():
+        q.get_nowait()
+    name = await say(ari, cid, text)
+    pid, fut = await ari.start_play(cid, name)
+    getter = asyncio.ensure_future(q.get())
+    try:
+        await asyncio.wait({getter, fut}, return_when=asyncio.FIRST_COMPLETED)
+        if not getter.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(getter), timeout)
+            except asyncio.TimeoutError:
+                getter.cancel()
+                return None
+        else:
+            try:
+                await ari.delete(f"/playbacks/{pid}")
+            except Exception:
+                pass
+        d = getter.result()
+        if d == "HANGUP":
+            raise Hangup()
+        return d
+    finally:
+        playbacks.pop(pid, None)
+        if not getter.done():
+            getter.cancel()
+
+
+async def choose(ari, cid, text, valid, tries=2):
+    for _ in range(tries):
+        d = await ask(ari, cid, text)
+        if d in valid:
+            return d
+    return None
+
+
+async def pick_project(ari, cid):
+    projects = await oc.list_projects(9)
+    if not projects:
+        return None
+    parts = [f"{i}. {project_name(p['canonical'])}" for i, p in enumerate(projects, 1)]
+    d = await choose(ari, cid, tv("pick_project") + ". ".join(parts), {str(i) for i in range(1, len(projects) + 1)})
+    return projects[int(d) - 1] if d else None
+
+
+async def pick_session(ari, cid, directory):
+    sessions = await oc.list_sessions(directory, 9)
+    parts = [tv("new_session_opt")] + [f"{i}. {short(s.get('title'))}" for i, s in enumerate(sessions, 1)]
+    valid = {str(i) for i in range(0, len(sessions) + 1)}
+    d = await choose(ari, cid, tv("pick_session") + ". ".join(parts), valid)
+    if d is None:
+        return "ERR"
+    return None if d == "0" else sessions[int(d) - 1]
+
+
+async def record(ari, cid, silence=3, max_dur=90):
+    name = "rec-" + uuid.uuid4().hex[:10]
+    fut = asyncio.get_running_loop().create_future()
+    recordings[name] = fut
+    await ari.post(
+        f"/channels/{cid}/record",
+        name=name,
+        format="wav",
+        maxDurationSeconds=max_dur,
+        maxSilenceSeconds=silence,
+        ifExists="overwrite",
+        beep="true",
+        terminateOn="#",
+    )
+    try:
+        await asyncio.wait_for(fut, max_dur + 40)
+    finally:
+        recordings.pop(name, None)
+    data = await ari.get_bytes(f"/recordings/stored/{name}/file")
+    try:
+        await ari.delete(f"/recordings/stored/{name}")
+    except Exception:
+        pass
+    path = os.path.join(AUDIO_DIR_WIN, name + ".wav")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+async def static_phrases():
+    for name, text in static_texts().items():
+        file = static_audio(name)
+        if not os.path.exists(os.path.join(AUDIO_DIR_WIN, file + ".wav")):
+            await speech.synth(text, file)
+
+
+async def refresh_voice():
+    log("voice or dictionary changed, rebuilding static phrases")
+    for name in STATIC_NAMES:
+        for suffix in (".wav", ".hifi.wav", "_en.wav", "_en.hifi.wav"):
+            try:
+                os.remove(os.path.join(AUDIO_DIR_WIN, name + suffix))
+            except OSError:
+                pass
+    try:
+        await static_phrases()
+        log("static phrases rebuilt")
+    except Exception as e:
+        log("rebuild failed:", repr(e))
+
+
+def clean_for_speech(text, limit=None):
+    limit = limit or settings.get("max_speech_chars")
+    text = re.sub(r"```.*?```", tv("speech.code"), text, flags=re.S)
+    text = re.sub(r"[`*_#>|]", "", text)
+    text = re.sub(r"https?://\S+", tv("speech.link"), text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0] + "."
+    return text
+
+
+async def originate_and_wait(ari, kind, key, attempts=4, answer_timeout=75, call_timeout=900):
+    # на телефоне одна линия: исходящие вызовы идут по одному, а не сталкиваются
+    async with phone_lock:
+        return await _originate_and_wait(ari, kind, key, attempts, answer_timeout, call_timeout)
+
+
+async def _originate_and_wait(ari, kind, key, attempts, answer_timeout, call_timeout):
+    for _ in range(attempts):
+        ev = {"started": asyncio.Event(), "done": asyncio.Event()}
+        pending[key] = ev
+        body = None
+        if settings.get("auto_answer"):
+            body = {"variables": {"PJSIP_HEADER(add,Call-Info)": f"<sip:{settings.get('pc_ip')}>;answer-after=0"}}
+        try:
+            await ari.post(
+                "/channels",
+                body,
+                endpoint=settings.get("phone_endpoint"),
+                app=settings.get("ari_app"),
+                appArgs=f"{kind},{key}",
+                callerId=settings.get("caller_id"),
+                timeout=45,
+            )
+            log("call originated:", kind, key)
+        except Exception as e:
+            log("originate failed:", e)
+            pending.pop(key, None)
+            await asyncio.sleep(30)
+            continue
+        try:
+            await asyncio.wait_for(ev["started"].wait(), answer_timeout)
+        except asyncio.TimeoutError:
+            log("no answer:", kind, key)
+            pending.pop(key, None)
+            await asyncio.sleep(30)
+            continue
+        try:
+            await asyncio.wait_for(ev["done"].wait(), call_timeout)
+        except asyncio.TimeoutError:
+            pass
+        pending.pop(key, None)
+        return True
+    return False
+
+
+def _play_file(path):
+    import winsound
+
+    winsound.PlaySound(path, winsound.SND_FILENAME)
+
+
+async def play_pc(name):
+    hifi = os.path.join(AUDIO_DIR_WIN, name + ".hifi.wav")
+    path = hifi if os.path.exists(hifi) else os.path.join(AUDIO_DIR_WIN, name + ".wav")
+    log("playing on PC:", os.path.basename(path))
+    async with pc_lock:
+        await asyncio.to_thread(_play_file, path)
+
+
+async def delivery_worker(ari):
+    while True:
+        item = await delivery_q.get()
+        name = item["name"]
+        try:
+            mode = settings.output()
+            if mode in ("pc", "both"):
+                await play_pc(name)
+                await mark_heard(audio=name)
+            if mode in ("phone", "both"):
+                e = history.find_audio(name)
+                if settings.get("dnd"):
+                    log("do not disturb: result stays in history:", name)
+                    asyncio.create_task(push_ntfy("Answer ready", ((e or {}).get("answer") or "")[:200]))
+                    continue
+                ok = await originate_and_wait(ari, "result", name)
+                if not ok:
+                    log("result not delivered by phone:", name)
+                    asyncio.create_task(push_ntfy("Missed answer", ((e or {}).get("answer") or "")[:200]))
+        except Exception as e:
+            log("delivery error:", repr(e))
+
+
+async def push_ntfy(title, text):
+    url = settings.get("ntfy_url")
+    if not url:
+        return
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as s:
+            await s.post(url, data=text.encode("utf-8"), headers={"Title": title.encode("utf-8").decode("latin-1", "ignore") or "opencode"})
+    except Exception as e:
+        log("ntfy failed:", repr(e))
+
+
+async def agent_worker(ari):
+    while True:
+        iid = await agent_q.get()
+        try:
+            item = agentcalls.get(iid)
+            if not item or item["status"] != "queued":
+                continue
+            if settings.get("dnd"):
+                agentcalls.update(iid, status="voicemail")
+                log("do not disturb: agent call saved to voicemail:", iid)
+                asyncio.create_task(push_ntfy("Agent", item["text"][:200]))
+                continue
+            agentcalls.update(iid, status="calling")
+            ok = await originate_and_wait(ari, "agentq", iid, attempts=2, answer_timeout=45)
+            cur = agentcalls.get(iid)
+            if cur and cur["status"] in agentcalls.ACTIVE:
+                agentcalls.update(iid, status="voicemail")
+                log("agent call not delivered, saved to voicemail:", iid, ok)
+                asyncio.create_task(push_ntfy("Agent", item["text"][:200]))
+        except Exception as e:
+            log("agent worker error:", repr(e))
+        finally:
+            await refresh_mwi(force=True)
+
+
+def enqueue_agent_call(kind, text, options=None, project=None):
+    item = agentcalls.create(kind, text, options, project)
+    agent_q.put_nowait(item["id"])
+    return item
+
+
+def permission_text(pname, title, p):
+    res = clean_for_speech("; ".join(p.get("resources", [])[:2]), 200)
+    return (
+        tv("perm.text", project=pname, title=title, action=p.get("action", ""), res=res)
+    )
+
+
+def live_active(live):
+    return bool(live) and not live["abandoned"]
+
+
+async def inline_ask(live, factory):
+    """Просит ожидающий на линии звонок задать вопрос в этом же разговоре. False, если вопрос не удалось задать."""
+    done = asyncio.get_running_loop().create_future()
+    live["reqs"].put_nowait((factory, done))
+    return await done
+
+
+async def permission_watcher(ari, sid, pname, title, stop, jid, live=None):
+    tries = {}
+    while not stop.is_set():
+        try:
+            perms = await oc.list_permissions(sid)
+        except Exception as e:
+            log("permission poll failed:", repr(e))
+            perms = []
+        for p in perms:
+            rid = p["id"]
+            if tries.get(rid, 0) >= 3:
+                continue
+            tries[rid] = tries.get(rid, 0) + 1
+            perm_ctx[rid] = {"text": permission_text(pname, title, p), "sid": sid, "replied": False}
+            jobs[jid]["state"] = tv("state.perm")
+            log("permission asked:", p.get("action"), p.get("resources"))
+            asked = live_active(live) and await inline_ask(live, lambda rid=rid: handle_permission(ari, live["cid"], rid))
+            if not asked:
+                await originate_and_wait(ari, "perm", rid, attempts=1)
+            perm_ctx.pop(rid, None)
+            jobs[jid]["state"] = tv("state.working")
+        try:
+            forms = await oc.list_forms(sid)
+        except Exception as e:
+            log("form poll failed:", repr(e))
+            forms = []
+        batch = []
+        for f in forms:
+            k = "f:" + f["id"]
+            if tries.get(k, 0) >= 3:
+                try:
+                    await oc.cancel_form(sid, f["id"])
+                    log("form cancelled after 3 unanswered calls:", f.get("title"))
+                except Exception as e:
+                    log("form cancel failed:", repr(e))
+                continue
+            tries[k] = tries.get(k, 0) + 1
+            batch.append(f)
+        if batch:
+            key = "fm" + uuid.uuid4().hex[:8]
+            for f in batch:
+                form_ctx[f["id"]] = {"sid": sid, "form": f}
+            batch_ctx[key] = [f["id"] for f in batch]
+            jobs[jid]["state"] = tv("state.forms")
+            log("form asked:", len(batch), [f.get("title") for f in batch])
+            asked = live_active(live) and await inline_ask(live, lambda key=key: handle_form(ari, live["cid"], key))
+            if not asked:
+                await originate_and_wait(ari, "form", key, attempts=1)
+            batch_ctx.pop(key, None)
+            for f in batch:
+                form_ctx.pop(f["id"], None)
+            jobs[jid]["state"] = tv("state.working")
+        try:
+            await asyncio.wait_for(stop.wait(), 3)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def run_job(ari, project, session, text, cfg=None, live=None):
+    jid = uuid.uuid4().hex[:8]
+    pname = project_name(project["canonical"])
+    title = short(session["title"]) if session else tv("job.voice_title", text=short(text, 35))
+    jobs[jid] = {"project": pname, "session": title, "prompt": short(text, 80), "state": tv("state.sending"), "since": time.time()}
+    answer, ok, sid = "", True, None
+    stop = asyncio.Event()
+    watcher = None
+    try:
+        sid = session["id"] if session else await oc.create_session(title, project["canonical"])
+        save_state({"project": project, "session": {"id": sid, "title": title}})
+        eff = agentcfg.effective(cfg)
+        if any(eff.values()):
+            try:
+                await oc.apply_settings(sid, eff)
+                log("session settings:", eff)
+            except Exception as e:
+                log("apply settings failed (continuing with session defaults):", repr(e))
+        log("prompt ->", pname, sid, repr(text))
+        await oc.send_prompt(sid, agent_hint() + text)
+        jobs[jid]["state"] = tv("state.working")
+        watcher = asyncio.create_task(permission_watcher(ari, sid, pname, title, stop, jid, live))
+        done = True
+        while True:
+            done = await oc.wait_idle(sid)
+            if not done or not (await oc.list_permissions(sid) or await oc.list_forms(sid)):
+                break
+            await asyncio.sleep(3)
+        answer = await oc.last_assistant_text(sid) if done else tv("job.timeout")
+        log("answer:", repr(answer[:200]))
+        jobs[jid]["state"] = tv("state.speaking")
+        speech_text = tv("job.speech", project=pname, title=title) + (clean_for_speech(answer) or tv("job.no_text"))
+        async with tts_lock:
+            name, hit = await speech.synth_cached(speech_text)
+        if hit:
+            log("tts cache hit:", name)
+        callctx[name] = (project, {"id": sid, "title": title}, cfg)
+    except Exception as e:
+        log("job failed:", repr(e))
+        ok, name = False, ("unavail" if isinstance(e, oc.OpencodeUnavailable) else "failed")
+    finally:
+        stop.set()
+        if watcher:
+            await asyncio.gather(watcher, return_exceptions=True)
+        jobs.pop(jid, None)
+    history.add(
+        {
+            "project": pname,
+            "dir": project["canonical"],
+            "session": title,
+            "sid": sid,
+            "prompt": text,
+            "answer": answer,
+            "audio": name,
+            "ok": ok,
+        }
+    )
+    if live and not live["abandoned"] and not live["fut"].done():
+        live["fut"].set_result(name)
+    else:
+        await delivery_q.put({"name": name})
+    await refresh_mwi()
+
+
+async def refresh_mwi(force=False):
+    try:
+        res = await mwi.update(history.unheard_count() + agentcalls.voicemail_count(), force=force)
+        if res and res[0] != 0:
+            log("MWI update failed:", res[1][:120])
+    except Exception as e:
+        log("MWI error:", repr(e))
+
+
+async def mark_heard(audio=None, entry_id=None):
+    if history.mark_heard(audio=audio, entry_id=entry_id):
+        await refresh_mwi()
+
+
+async def push_answer(name):
+    if not settings.get("screen_push"):
+        return
+    e = history.find_audio(name)
+    if not e:
+        return
+    try:
+        status, body = await xmlsrv.push(f"/xml/answer?id={e['id']}")
+        log("screen push:", status, re.sub(r"\s+", " ", body)[:100])
+    except Exception as ex:
+        log("screen push failed:", repr(ex))
+
+
+async def handle_replay(ari, cid):
+    had_mail = await handle_voicemail(ari, cid)
+    items = history.unheard(5)
+    if not items and not had_mail:
+        last = history.latest()
+        items = [last] if last else []
+    if not items:
+        if not had_mail:
+            await ari.play(cid, "nomsg")
+        return
+    played = None
+    for e in items:
+        name = e.get("audio")
+        if not name or not os.path.exists(os.path.join(AUDIO_DIR_WIN, name + ".wav")):
+            await mark_heard(entry_id=e["id"])
+            continue
+        await play_barge(ari, cid, name)
+        await mark_heard(entry_id=e["id"])
+        played = e
+    if played and played.get("sid"):
+        key = played["audio"]
+        callctx[key] = ({"canonical": played["dir"]}, {"id": played["sid"], "title": played["session"]}, None)
+        await follow_up(ari, cid, key)
+
+
+async def stay_on_line(ari, cid, project, session, text, cfg=None):
+    """Запускает задачу и ждёт результат на этой же линии; если долго, кладёт трубку и перезванивает."""
+    limit = settings.get("stay_on_line_sec")
+    if limit <= 0 or settings.output() != "phone":
+        await ari.play(cid, "ack")
+        asyncio.create_task(run_job(ari, project, session, text, cfg))
+        return
+    loop = asyncio.get_running_loop()
+    live = {"cid": cid, "fut": loop.create_future(), "abandoned": False, "reqs": asyncio.Queue()}
+    asyncio.create_task(run_job(ari, project, session, text, cfg, live))
+    await ari.play(cid, "ack_live")
+    q = queues[cid]
+    deadline = loop.time() + limit
+    next_tick = loop.time() + 8
+    played = False
+    try:
+        while True:
+            now = loop.time()
+            if live["fut"].done():
+                break
+            if now >= deadline:
+                break
+            if now >= next_tick:
+                await ari.play(cid, "working")
+                next_tick = loop.time() + 10
+                continue
+            gq = asyncio.ensure_future(q.get())
+            gr = asyncio.ensure_future(live["reqs"].get())
+            try:
+                await asyncio.wait({live["fut"], gq, gr}, timeout=min(1.0, deadline - now, next_tick - now), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for g in (gq, gr):
+                    if not g.done():
+                        g.cancel()
+            if gq.done() and not gq.cancelled():
+                d = gq.result()
+                if d == "HANGUP":
+                    raise Hangup()
+                if d == "#":
+                    deadline = 0
+            if gr.done() and not gr.cancelled():
+                factory, done = gr.result()
+                t0 = loop.time()
+                try:
+                    await factory()
+                    done.set_result(True)
+                except Hangup:
+                    done.set_result(False)
+                    raise
+                except Exception as e:
+                    log("inline question failed:", repr(e))
+                    done.set_result(False)
+                shift = loop.time() - t0
+                deadline += shift
+                next_tick = loop.time() + 10
+        if live["fut"].done():
+            name = live["fut"].result()
+            played = True
+            asyncio.create_task(push_answer(name))
+            await play_barge(ari, cid, name)
+            await mark_heard(audio=name)
+            await follow_up(ari, cid, name)
+            return
+        log("job is long, hanging up and calling back later")
+        await ari.play(cid, "later")
+    finally:
+        live["abandoned"] = True
+        while not live["reqs"].empty():
+            _, done = live["reqs"].get_nowait()
+            if not done.done():
+                done.set_result(False)
+        if not played and live["fut"].done() and not live["fut"].cancelled():
+            await delivery_q.put({"name": live["fut"].result()})
+
+
+async def talk(ari, cid, project, session, cfg=None):
+    title = short(session["title"]) if session else tv("new_session")
+    d = await ask(
+        ari, cid,
+        tv("talk.intro", project=project_name(project["canonical"]), title=title),
+        timeout=1.2,
+    )
+    long = d == "*"
+    tries = settings.get("hear_tries")
+    fails = redo = 0
+    while True:
+        base = 10 if long else 3
+        wav = await record(ari, cid, silence=base + (2 if fails else 0), max_dur=300 if long else 90)
+        text = await speech.transcribe(wav)
+        log("heard:", repr(text), f"(not heard: {fails}/{tries})")
+        if len(text.strip()) < 2:
+            fails += 1
+            if fails >= tries:
+                log("giving up after", fails, "failed attempts")
+                await ari.play(cid, "giveup")
+                return
+            await ari.play(cid, "retry")
+            continue
+        if not long:
+            break
+        c = await choose(ari, cid, tv("talk.confirm", text=short(text, 400)), {"1", "2"})
+        if c == "1":
+            break
+        if c is None:
+            await ari.play(cid, "empty")
+            return
+        redo += 1
+        if redo >= 3:
+            return
+    await stay_on_line(ari, cid, project, session, text, cfg)
+
+
+async def talk_bound(ari, cid, code):
+    b = bindings.load().get(code)
+    if not b:
+        return False
+    project = {"canonical": b["dir"]}
+    session = {"id": b["session_id"], "title": b["title"]} if b.get("session_id") else None
+    log("bound code", code, "->", b["name"], b["title"])
+    await talk(ari, cid, project, session, {k: b.get(k, "") for k in agentcfg.KEYS})
+    return True
+
+
+async def collect_code(ari, cid):
+    d = await ask(ari, cid, tv("ask_code"), timeout=2)
+    if d is None or not d.isdigit():
+        return None
+    code = d
+    q = queues[cid]
+    while len(code) < 3:
+        try:
+            nxt = await asyncio.wait_for(q.get(), 2)
+        except asyncio.TimeoutError:
+            break
+        if nxt == "HANGUP":
+            raise Hangup()
+        if nxt.isdigit():
+            code += nxt
+    return code
+
+
+async def handle_call(ari, cid):
+    if bindings.load():
+        code = await collect_code(ari, cid)
+        if code:
+            if await talk_bound(ari, cid, code):
+                return
+            await ari.play(cid, "nocode")
+    last = load_state()
+    project = session = None
+    if last.get("project") and last.get("session"):
+        lp, ls = last["project"], last["session"]
+        d = await choose(
+            ari, cid,
+            tv("continue_prompt", project=project_name(lp["canonical"]), title=ls["title"]),
+            {"1", "2", "3"},
+        )
+        if d == "1":
+            project, session = lp, ls
+        elif d == "3":
+            project, session = lp, None
+        elif d is None:
+            await ari.play(cid, "empty")
+            return
+    if project is None:
+        project = await pick_project(ari, cid)
+        if project is None:
+            await ari.play(cid, "empty")
+            return
+        session = await pick_session(ari, cid, project["canonical"])
+        if session == "ERR":
+            await ari.play(cid, "empty")
+            return
+    await talk(ari, cid, project, session)
+
+
+def dismissed(plain):
+    return plain in tv("dismiss").split("|")
+
+
+async def follow_up(ari, cid, name):
+    ctx = callctx.pop(name, None)
+    if not ctx:
+        return
+    project, session, cfg = ctx
+    await ari.play(cid, "listen")
+    wav = await record(ari, cid, silence=4)
+    text = await speech.transcribe(wav)
+    log("follow-up heard:", repr(text))
+    plain = re.sub(r"[^\w\s]", "", text.lower()).strip()
+    if not plain or dismissed(plain):
+        return
+    await stay_on_line(ari, cid, project, session, text, cfg)
+
+
+async def handle_permission(ari, cid, rid):
+    ctx = perm_ctx.get(rid)
+    if not ctx:
+        return
+    d = await choose(ari, cid, ctx["text"], {"1", "2", "3"})
+    if d is None:
+        return
+    decision = {"1": "once", "2": "reject", "3": "always"}[d]
+    await oc.reply_permission(ctx["sid"], rid, decision)
+    ctx["replied"] = True
+    log("permission reply:", decision)
+    await ari.play(cid, "okay")
+
+
+def _visible(field, answers):
+    for c in field.get("when") or []:
+        cur = answers.get(c.get("key"))
+        if c.get("op", "eq") == "eq":
+            if cur != c.get("value"):
+                return False
+        elif cur == c.get("value"):
+            return False
+    return True
+
+
+async def _collect_multi(cid, first, opts):
+    digits = "" if first == "#" else first
+    q = queues[cid]
+    while first != "#":
+        try:
+            nxt = await asyncio.wait_for(q.get(), 6)
+        except asyncio.TimeoutError:
+            break
+        if nxt == "HANGUP":
+            raise Hangup()
+        if nxt == "#":
+            break
+        digits += nxt
+    chosen = []
+    for ch in digits:
+        if ch.isdigit() and 1 <= int(ch) <= len(opts):
+            v = opts[int(ch) - 1]["value"]
+            if v not in chosen:
+                chosen.append(v)
+    return chosen or None
+
+
+def _norm(text):
+    return re.sub(r"[^\w\s]", " ", (text or "").lower().replace("ё", "е")).strip()
+
+
+def _match_voice(text, opts, multi):
+    """Сопоставляет распознанную речь с вариантами: целое слово либо общий корень из 5 букв."""
+    words = _norm(text).split()
+    chosen = []
+    for o in opts:
+        label = _norm(str(o.get("label", o.get("value"))))
+        parts = label.split()
+        hit = label and (label in " ".join(words) or any(w[:5] == p[:5] for w in words for p in parts if len(p) >= 3))
+        if hit and o["value"] not in chosen:
+            chosen.append(o["value"])
+            if not multi:
+                break
+    return chosen or None
+
+
+async def _ask_field(ari, cid, field, qn, total):
+    title = field.get("title") or field.get("key") or tv("form.question")
+    prefix = tv("form.qn", n=qn, total=total) if total > 1 else ""
+    kind = field.get("type")
+    opts = field.get("options") or []
+    if kind == "boolean":
+        opts = [{"value": True, "label": tv("form.yes")}, {"value": False, "label": tv("form.no")}]
+    if opts:
+        multi = kind == "multiselect"
+        listing = " ".join(f"{i}. {o.get('label', o.get('value'))}." for i, o in enumerate(opts, 1))
+        hint = tv("form.hint_multi") if multi else tv("form.hint_single")
+        base = f"{prefix}{title}. {listing}{hint}"
+        text = base
+        for _ in range(2):
+            d = await ask(ari, cid, text, timeout=8)
+            if d is not None:
+                if multi:
+                    return await _collect_multi(cid, d, opts)
+                if d.isdigit() and 1 <= int(d) <= len(opts):
+                    return opts[int(d) - 1]["value"]
+                text = tv("form.bad_number") + base
+                continue
+            await ari.play(cid, await say(ari, cid, tv("form.say_option")))
+            wav = await record(ari, cid, silence=2, max_dur=15)
+            heard = await speech.transcribe(wav)
+            log("form option heard:", repr(heard))
+            value = _match_voice(heard, opts, multi)
+            if value:
+                return value if multi else value[0]
+            if field.get("custom") and (heard or "").strip():
+                own = heard.strip()
+                log("form custom answer:", repr(own))
+                return [own] if multi else own
+            text = tv("form.not_understood") + base
+        return None
+    if kind in ("number", "integer"):
+        for _ in range(2):
+            await ari.play(cid, await say(ari, cid, tv("form.say_number", prefix=prefix, title=title)))
+            wav = await record(ari, cid, silence=3, max_dur=30)
+            text = await speech.transcribe(wav)
+            log("form number heard:", repr(text))
+            m = re.search(r"-?\d+(?:[.,]\d+)?", text or "")
+            if m:
+                value = float(m.group().replace(",", "."))
+                return int(value) if kind == "integer" else value
+            await ari.play(cid, await say(ari, cid, tv("form.no_number")))
+        return None
+    await ari.play(cid, await say(ari, cid, tv("form.speak", prefix=prefix, title=title)))
+    wav = await record(ari, cid, silence=3, max_dur=60)
+    text = (await speech.transcribe(wav) or "").strip()
+    log("form text heard:", repr(text))
+    return text or None
+
+
+async def handle_form(ari, cid, key):
+    fids = batch_ctx.get(key, [])
+    forms = [form_ctx[f]["form"] for f in fids if f in form_ctx]
+    if not forms:
+        return
+    n = len(forms)
+    intro = tv("form.intro_many", n=n) if n > 1 else tv("form.intro_one")
+    await ari.play(cid, await say(ari, cid, intro))
+    for idx, form in enumerate(forms, 1):
+        ctx = form_ctx[form["id"]]
+        answers = {}
+        fields = [f for f in form.get("fields", []) if not f.get("hidden")]
+        skipped = False
+        for qn, field in enumerate(fields, 1):
+            if not _visible(field, answers):
+                continue
+            value = await _ask_field(ari, cid, field, qn, len(fields))
+            if value is None:
+                if field.get("default") is not None:
+                    value = field["default"]
+                elif field.get("required"):
+                    skipped = True
+                    break
+                else:
+                    continue
+            answers[field["key"]] = value
+        if skipped:
+            try:
+                await oc.cancel_form(ctx["sid"], form["id"])
+            except Exception as e:
+                log("form cancel failed:", repr(e))
+            await ari.play(cid, await say(ari, cid, tv("form.skipped")))
+            continue
+        try:
+            await oc.reply_form(ctx["sid"], form["id"], answers)
+            log("form reply:", form.get("title"), answers)
+        except Exception as e:
+            log("form reply failed:", repr(e))
+            await ari.play(cid, await say(ari, cid, tv("form.fail")))
+            continue
+        last = idx == n
+        await ari.play(cid, await say(ari, cid, tv("form.sent") if last else tv("form.noted")))
+
+
+async def _ask_agent_question(ari, cid, item):
+    """Задаёт вопрос агента: варианты цифрой или голосом, либо свободный ответ голосом. Возвращает текст ответа или None."""
+    label = tv("agent.label_project", project=item["project"]) if item.get("project") else tv("agent.label")
+    text = clean_for_speech(item["text"], 600) or tv("agent.no_text")
+    if item["options"]:
+        field = {
+            "key": "answer",
+            "title": label + text,
+            "type": "string",
+            "custom": True,
+            "options": [{"value": o, "label": o} for o in item["options"]],
+        }
+        value = await _ask_field(ari, cid, field, 1, 1)
+    else:
+        await ari.play(cid, await say(ari, cid, label + text + tv("agent.answer_voice")))
+        value = None
+        for _ in range(2):
+            wav = await record(ari, cid, silence=3, max_dur=60)
+            heard = (await speech.transcribe(wav) or "").strip()
+            log("agent answer heard:", repr(heard))
+            if len(heard) >= 2:
+                value = heard
+                break
+            await ari.play(cid, "retry")
+    if isinstance(value, list):
+        value = ", ".join(str(v) for v in value)
+    return None if value is None else str(value)
+
+
+async def handle_agent_call(ari, cid, iid):
+    item = agentcalls.get(iid)
+    if not item:
+        return
+    if item["kind"] == "notify":
+        name = await say(ari, cid, tv("agent.notify") + (clean_for_speech(item["text"], 600) or ""))
+        await play_barge(ari, cid, name)
+        agentcalls.update(iid, status="delivered")
+        return
+    agentcalls.update(iid, status="asked")
+    try:
+        answer = await _ask_agent_question(ari, cid, item)
+    except Hangup:
+        agentcalls.update(iid, status="voicemail")
+        raise
+    if answer is None:
+        agentcalls.update(iid, status="voicemail")
+        await ari.play(cid, await say(ari, cid, tv("agent.no_answer")))
+        return
+    agentcalls.update(iid, status="answered", answer=answer, answered_ts=time.time())
+    log("agent question answered:", iid, repr(answer))
+    await ari.play(cid, await say(ari, cid, tv("agent.answer_sent")))
+
+
+async def handle_voicemail(ari, cid):
+    """Озвучивает накопившиеся вопросы и объявления агента. Возвращает True, если они были."""
+    items = agentcalls.voicemail_items()
+    if not items:
+        return False
+    await ari.play(cid, await say(ari, cid, tv("vm.count", n=len(items))))
+    for it in items:
+        try:
+            if it["kind"] == "notify":
+                name = await say(ari, cid, clean_for_speech(it["text"], 600) or "")
+                await play_barge(ari, cid, name)
+                agentcalls.update(it["id"], status="delivered")
+            else:
+                agentcalls.update(it["id"], status="asked")
+                try:
+                    answer = await _ask_agent_question(ari, cid, it)
+                except Hangup:
+                    agentcalls.update(it["id"], status="voicemail")
+                    raise
+                if answer is None:
+                    agentcalls.update(it["id"], status="voicemail")
+                else:
+                    agentcalls.update(it["id"], status="answered", answer=answer, answered_ts=time.time())
+                    await ari.play(cid, await say(ari, cid, tv("form.noted")))
+        finally:
+            await refresh_mwi(force=True)
+    return True
+
+
+_TR = dict(zip("абвгдезийклмнопрстуфыэ", "abvgdezijklmnoprstufye"))
+_TR.update({"ё": "e", "ж": "zh", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sh", "ъ": "", "ь": "", "ю": "u", "я": "ya"})
+
+
+def _translit(text):
+    return re.sub(r"\s+", "", "".join(_TR.get(c, c) for c in text.lower()))
+
+
+def _match_name(heard, names):
+    """Находит название, наиболее похожее на сказанное: по вхождению слов, затем по близости строк."""
+    h = _norm(heard)
+    if not h:
+        return None
+    normed = {n: _norm(n) for n in names}
+    for n, nn in normed.items():
+        if nn and (nn in h or h in nn):
+            return n
+    best = difflib.get_close_matches(h, list(normed.values()), n=1, cutoff=0.6)
+    if best:
+        return next(n for n, nn in normed.items() if nn == best[0])
+    lat = {n: _translit(nn) for n, nn in normed.items()}
+    best = difflib.get_close_matches(_translit(h), list(lat.values()), n=1, cutoff=0.6)
+    if best:
+        return next(n for n, t in lat.items() if t == best[0])
+    words = set(h.split())
+    scored = sorted(((len(words & set(nn.split())), n) for n, nn in normed.items()), reverse=True)
+    return scored[0][1] if scored and scored[0][0] > 0 else None
+
+
+async def handle_status(ari, cid):
+    running = len(jobs)
+    unheard = history.unheard_count()
+    mail = agentcalls.voicemail_count()
+    parts = [
+        tv("status.running", n=running, word=plural(running, ("задача", "задачи", "задач"), ("task", "tasks"))) if running else tv("status.none"),
+        tv("status.unheard", n=unheard) if unheard else tv("status.no_unheard"),
+        tv("status.mail", n=mail) if mail else "",
+        tv("status.dnd") if settings.get("dnd") else "",
+    ]
+    await ari.play(cid, await say(ari, cid, " ".join(p for p in parts if p)))
+
+
+async def handle_dnd(ari, cid):
+    new = not settings.get("dnd")
+    settings.save({"dnd": new})
+    await ari.play(cid, await say(ari, cid, tv("dnd.on") if new else tv("dnd.off")))
+
+
+async def handle_operator(ari, cid):
+    """Оператор на номере 0: проект и сессию можно назвать голосом."""
+    projects = await oc.list_projects(12)
+    if not projects:
+        await ari.play(cid, "noproj")
+        return
+    by_name = {project_name(p["canonical"]): p for p in projects}
+    project = None
+    for _ in range(2):
+        await ari.play(cid, await say(ari, cid, tv("op.project")))
+        heard = await speech.transcribe(await record(ari, cid, silence=2, max_dur=15))
+        log("operator project heard:", repr(heard))
+        found = _match_name(heard, list(by_name))
+        if found:
+            project = by_name[found]
+            break
+        await ari.play(cid, "retry")
+    if project is None:
+        await ari.play(cid, "giveup")
+        return
+    await ari.play(cid, await say(ari, cid, tv("op.project_is", project=project_name(project["canonical"]))))
+    sessions = await oc.list_sessions(project["canonical"], 9)
+    session = None
+    if sessions:
+        titles = {short(s.get("title") or s["id"]): s for s in sessions}
+        await ari.play(cid, await say(ari, cid, tv("op.session")))
+        heard = await speech.transcribe(await record(ari, cid, silence=2, max_dur=15))
+        log("operator session heard:", repr(heard))
+        if not re.search(tv("op.new_re"), _norm(heard)):
+            found = _match_name(heard, list(titles))
+            if found:
+                session = titles[found]
+            else:
+                picked = await pick_session(ari, cid, project["canonical"])
+                if picked == "ERR":
+                    await ari.play(cid, "empty")
+                    return
+                session = picked
+    await talk(ari, cid, project, session)
+
+
+async def on_start(ari, ev):
+    ch = ev["channel"]
+    args = ev.get("args", [])
+    cid = ch["id"]
+    log("StasisStart", ch.get("name"), args)
+    queues[cid] = asyncio.Queue()
+    key = args[1] if len(args) > 1 and args[0] in ("result", "perm", "form", "agentq") else None
+    if key and key in pending:
+        pending[key]["started"].set()
+    try:
+        if args and args[0] in ("call", "bound", "voicemail", "operator"):
+            delay = settings.get("pickup_delay")
+            if delay:
+                log("waiting", delay, "s after pickup")
+                await asyncio.sleep(delay)
+        if args and args[0] in ("call", "bound") and not await oc.available():
+            log("opencode unavailable, telling the caller")
+            await ari.play(cid, "unavail")
+            return
+        if args and args[0] == "call":
+            await handle_call(ari, cid)
+        elif args and args[0] == "bound":
+            if not await talk_bound(ari, cid, args[1]):
+                await ari.play(cid, "nocode")
+        elif args and args[0] == "result":
+            asyncio.create_task(push_answer(args[1]))
+            await play_barge(ari, cid, args[1])
+            await mark_heard(audio=args[1])
+            await follow_up(ari, cid, args[1])
+        elif args and args[0] == "replay":
+            await handle_replay(ari, cid)
+        elif args and args[0] == "perm":
+            await handle_permission(ari, cid, args[1])
+        elif args and args[0] == "form":
+            await handle_form(ari, cid, args[1])
+        elif args and args[0] == "agentq":
+            await handle_agent_call(ari, cid, args[1])
+        elif args and args[0] == "voicemail":
+            if not await handle_voicemail(ari, cid):
+                await ari.play(cid, "novm")
+        elif args and args[0] == "operator":
+            await handle_operator(ari, cid)
+        elif args and args[0] == "status":
+            await handle_status(ari, cid)
+        elif args and args[0] == "dnd":
+            await handle_dnd(ari, cid)
+    except Hangup:
+        log("caller hung up")
+    except Exception as e:
+        log("handler error:", repr(e))
+    finally:
+        queues.pop(cid, None)
+        await ari.hangup(cid)
+        if key and key in pending:
+            pending[key]["done"].set()
+
+
+WS = {"ref": None}
+
+
+async def ari_reconnect():
+    ws = WS.get("ref")
+    if ws is not None and not ws.closed:
+        log("ARI settings changed, reconnecting")
+        await ws.close()
+
+
+async def test_call():
+    async with tts_lock:
+        name, _ = await speech.synth_cached(tv("test_call"))
+    await delivery_q.put({"name": name})
+
+
+def bridge_status():
+    return {
+        "uptime": int(time.time() - STARTED),
+        "ari": STATUS["ari"],
+        "calls": len(queues),
+        "output": settings.output(),
+        "queue": delivery_q.qsize(),
+        "unheard": history.unheard_count(),
+        "voicemail": agentcalls.voicemail_count(),
+        "jobs": list(jobs.values()),
+    }
+
+
+async def update_hint():
+    try:
+        projects = await oc.list_projects(12)
+    except Exception:
+        return
+    names = [project_name(p["canonical"]) for p in projects]
+    speech.set_hint(tv("hint.projects") + ", ".join(names) + "." if names else "")
+
+
+async def housekeeping():
+    legacy = re.compile(r"^(tts|out)-.*\.wav$")
+    for f in os.listdir(AUDIO_DIR_WIN):
+        if legacy.match(f):
+            try:
+                os.remove(os.path.join(AUDIO_DIR_WIN, f))
+            except OSError:
+                pass
+    await refresh_mwi(force=True)
+    while True:
+        try:
+            if agentcalls.expire():
+                await refresh_mwi(force=True)
+            await update_hint()
+        except Exception as e:
+            log("housekeeping error:", repr(e))
+        try:
+            n = await asyncio.to_thread(speech.prune_cache)
+            if n:
+                log("cache pruned:", n, "files")
+        except Exception as e:
+            log("prune failed:", repr(e))
+        await asyncio.sleep(600)
+        await refresh_mwi(force=True)
+
+
+async def main():
+    os.makedirs(AUDIO_DIR_WIN, exist_ok=True)
+    log("warming up models...")
+    await asyncio.to_thread(speech._get_whisper)
+    if os.path.exists(speech.PIPER_VOICE + ".json"):
+        await asyncio.to_thread(speech._get_voice)
+    else:
+        log("Piper fallback voice not installed: only the Silero/Yandex voices will be available")
+    runner = aiohttp.web.AppRunner(webui.make_app(on_voice_change=refresh_voice, status_cb=bridge_status, test_call=test_call, ari_reconnect=ari_reconnect, agent_enqueue=enqueue_agent_call))
+    await runner.setup()
+    host = settings.get("web_host")
+    if host not in ("127.0.0.1", "localhost") and not settings.get("web_password"):
+        log("web UI: web_host =", host, "requires a password (web_password); listening on 127.0.0.1 only")
+        host = "127.0.0.1"
+    await aiohttp.web.TCPSite(runner, host, 8090).start()
+    log("web UI: http://%s:8090%s" % (host, " (password protected)" if settings.get("web_password") else ""))
+    try:
+        await xmlsrv.start(bridge_status, lambda eid: mark_heard(entry_id=eid))
+        log("phone XML server on port", settings.get("xml_port"))
+    except Exception as e:
+        log("phone XML server failed:", repr(e))
+    async with aiohttp.ClientSession() as http:
+        ari = Ari(http)
+        await static_phrases()
+        asyncio.create_task(delivery_worker(ari))
+        asyncio.create_task(agent_worker(ari))
+        agentcalls.reset_stuck()
+        asyncio.create_task(housekeeping())
+        while True:
+            try:
+                url = settings.get("ari_url").replace("http", "ws", 1) + "/ari/events"
+                api_key = f"{settings.get('ari_user')}:{settings.get('ari_pass')}"
+                async with http.ws_connect(url, params={"app": settings.get("ari_app"), "api_key": api_key}) as ws:
+                    log("connected to ARI", settings.get("ari_url"))
+                    STATUS["ari"] = True
+                    WS["ref"] = ws
+                    async for msg in ws:
+                        if msg.type != aiohttp.WSMsgType.TEXT:
+                            continue
+                        ev = json.loads(msg.data)
+                        t = ev.get("type")
+                        if t == "StasisStart":
+                            asyncio.create_task(on_start(ari, ev))
+                        elif t == "StasisEnd":
+                            q = queues.get(ev["channel"]["id"])
+                            if q:
+                                q.put_nowait("HANGUP")
+                        elif t == "ChannelDtmfReceived":
+                            q = queues.get(ev["channel"]["id"])
+                            if q:
+                                q.put_nowait(ev["digit"])
+                        elif t == "PlaybackFinished":
+                            fut = playbacks.get(ev["playback"]["id"])
+                            if fut and not fut.done():
+                                fut.set_result(True)
+                        elif t in ("RecordingFinished", "RecordingFailed"):
+                            fut = recordings.get(ev["recording"]["name"])
+                            if fut and not fut.done():
+                                fut.set_result(True)
+            except Exception as e:
+                log("ARI connection error:", e)
+            STATUS["ari"] = False
+            await asyncio.sleep(3)
+
+
+asyncio.run(main())

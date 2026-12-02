@@ -1,0 +1,70 @@
+[mwi_0]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: no
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 0/0 (0/0)
+
+[mwi_1]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: yes
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 1/0 (0/0)
+
+[mwi_2]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: yes
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 2/0 (0/0)
+
+[mwi_3]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: yes
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 3/0 (0/0)
+
+[mwi_4]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: yes
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 4/0 (0/0)
+
+[mwi_5]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: yes
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 5/0 (0/0)
+
+[mwi_6]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: yes
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 6/0 (0/0)
+
+[mwi_7]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: yes
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 7/0 (0/0)
+
+[mwi_8]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: yes
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 8/0 (0/0)
+
+[mwi_9]
+Event=>message-summary
+Content-type=>application/simple-message-summary
+Content=>Messages-Waiting: yes
+Content=>Message-Account: sip:opencode@__PC_IP__
+Content=>Voice-Message: 9/0 (0/0)
+

@@ -1,0 +1,8 @@
+/opt/opencode-voip/*.log /opt/opencode-voip/*.err {
+    weekly
+    rotate 4
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

@@ -1,0 +1,168 @@
+# opencode voice
+
+**English** | [Русский](README.ru.md)
+
+Control [opencode](https://opencode.ai) sessions by phone. You call from a Cisco 7911 IP phone (SIP), dictate a request, the agent runs it in the chosen project and session, and the result is read back to you with a callback.
+
+```
+Cisco 7911 --SIP--> Asterisk (WSL) --ARI--> bridge (Python)
+                                              |- speech recognition: faster-whisper
+                                              |- opencode API (CLI `opencode api`)
+                                              '- speech synthesis: Silero (+ RVC) on a separate server
+```
+
+## Features
+
+- Voice menu: choose a project and session with digits, dictate a request, long dictation with confirmation (`*`).
+- Agent answers by a call to the phone (auto-answer), to the PC speakers, or both. After an answer you can dictate a follow-up.
+- Voice confirmation of agent permissions (allow / reject / always).
+- Short numbers: **200** call the agent, **210** latest answers (the "Messages" button) and agent voicemail, **220** spoken status (tasks, unheard answers, voicemail), **230** do-not-disturb toggle, **0** operator (name the project and session by voice), **300-399** bound sessions, **500** agent voicemail.
+- Agent questions by phone: opencode forms (several questions with options, multi-select, custom option, yes/no) and questions sent with `phone_call.py`. Options are chosen by digit or by voice, and any digit interrupts playback.
+- Staying on the line: after dictation the bridge stays on the line and reads the answer in the same call (it says "working" every 10 seconds); permissions and agent questions are asked there too. If the task takes longer than `stay_on_line_sec` (default 30, panel tab "Agent calls"; 0 means always call back) or you press `#`, the bridge says it will call back and calls later. If you hang up yourself, the answer also arrives as a call.
+- The agent can call you by itself (the `phone-call` skill); unanswered items go to voicemail and the phone message lamp lights.
+- Do not disturb and push notifications through [ntfy](https://ntfy.sh) for missed answers and questions.
+- Recognition hint: Whisper receives the project names, so it makes fewer mistakes with names.
+- Message lamp on the phone, answer text and status on the phone screen (Cisco XML services).
+- Choice of mode (Plan/Build), model and effort; voice choice, pronunciation dictionary, answer history, speech cache.
+- Web control panel: `http://127.0.0.1:8090` (tabs: overview, session codes, agent and model, agent calls, voice, pronunciation, integrations, history, log).
+- Two languages: Russian and English. The voice/phone language (menu, phrases, recognition, synthesis) and the panel language are chosen independently (see "Languages").
+- Works without a GPU (Silero on CPU, RVC switches off automatically).
+
+## Requirements
+
+- Windows 10/11 with WSL1 (WSL2 with NAT does not work: the phone cannot reach UDP SIP/RTP).
+- Ubuntu in WSL with Asterisk 18+ and ffmpeg (`scripts/install-asterisk.sh`).
+- Python 3.12, opencode (desktop or CLI).
+- Cisco 7911G with SIP firmware on the same network.
+- An NVIDIA GPU is optional and only needed for RVC.
+
+## Installation
+
+1. Create the environments and install dependencies:
+   ```powershell
+   py -3.12 -m venv bridge\.venv
+   bridge\.venv\Scripts\pip install -r requirements-bridge.txt
+   py -3.12 -m venv bridge\.tts-venv
+   bridge\.tts-venv\Scripts\pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+   bridge\.tts-venv\Scripts\pip install -r requirements-tts.txt
+   ```
+2. Download the models (RVC is optional; the English Silero voice is downloaded too):
+   ```powershell
+   bridge\.venv\Scripts\python scripts\download_models.py --rvc
+   ```
+3. Create configs with random passwords (phone MAC without separators):
+   ```powershell
+   python scripts\init_config.py --mac AABBCCDDEEFF --pc-ip 192.168.1.10 --phone-ip 192.168.1.50
+   ```
+   The script also generates a random **panel password** (14 characters), prints it once and stores it in `settings.json` (`web_password`). Log in with any username; change it on the "Integrations" tab. Add `--panel-lan` to let the panel listen on the whole network (`web_host` 0.0.0.0); without it the panel stays on `127.0.0.1`. An existing password is never overwritten.
+4. Install Asterisk in WSL: `wsl -d Ubuntu -u root bash scripts/install-asterisk.sh`.
+5. Optionally put your logo into `config/Desktops/95x34x1/` (monochrome PNG, 95x34).
+
+## Running
+
+Four processes (each separately, for example in their own windows):
+
+```powershell
+wsl -d Ubuntu -u root bash scripts/start-asterisk.sh        # PBX
+python scripts\tftp_server.py config 0.0.0.0                # serves the phone config (port 69)
+cd bridge; .\.tts-venv\Scripts\python silero_server.py      # speech synthesis (port 8091)
+cd bridge; .\.venv\Scripts\python bridge.py                 # bridge + web panel
+```
+
+On the phone: Settings -> Network Configuration -> TFTP Server 1 = your PC IP, then power-cycle. The number to call the agent is **200**, bound sessions are **300-399**, latest answers are **210**.
+
+## Separate server (opencode on another PC)
+
+The bridge, Asterisk, speech synthesis and the panel can run on a Linux server on the same network as the phone and control opencode on your PC over the network. If the PC is off, the caller hears "the computer is unavailable, please call back later".
+
+> **Debian 12/13:** there is no `asterisk` package in the repository, so use the "Running in Docker" section below (images based on Ubuntu 22.04). The script `scripts/debian/install.sh` targets Ubuntu 22.04 and installs everything without Docker.
+
+1. **On the PC with opencode** (this stops the service and interrupts running sessions, do it when nothing is running):
+   ```powershell
+   opencode service set hostname 0.0.0.0
+   opencode service set password "a-long-secret-password"
+   opencode service start
+   ```
+   Open TCP port 28894 in the Windows firewall **for the server IP only**. Do not expose it to the internet: API access means the ability to run the agent on your PC.
+2. **Copy the project to the server** into `/opt/opencode-voip` and run as root (you need the phone MAC, the server IP and the phone IP):
+   ```bash
+   sudo MAC=AABBCCDDEEFF SERVER_IP=192.168.1.20 PHONE_IP=192.168.1.50 OPENCODE_URL=http://192.168.1.10:28894 \
+        bash /opt/opencode-voip/scripts/debian/install.sh
+   ```
+   The script (Ubuntu 22.04) installs Asterisk and ffmpeg, Python 3.12 (through uv), the environments, models, configs with random passwords and systemd services (`opencode-voice-bridge`, `-tts`, `-tftp`). Without a GPU, RVC is off and speech uses the Silero voice on the CPU; `WITH_RVC=1` enables RVC when a GPU is present.
+3. **Panel:** without a password it listens on `127.0.0.1:8090` of the server only (use an SSH tunnel: `ssh -L 8090:127.0.0.1:8090 user@server`). If a panel password is set (`web_password` in `data/settings.json` or the "Integrations" tab) it listens on the whole network: sign in through the form at `http://server:8090/login`, a cookie lasts 12 hours, and Basic authentication works for scripts. On the "Integrations" tab enter the opencode password and press "Test opencode".
+4. **Phone:** TFTP Server 1 = server IP, power-cycle. Stop Asterisk on the PC.
+
+Sound "to PC speakers" is not available on a server; the result arrives as a call to the phone. Project working folders remain paths on the PC with opencode.
+
+## Running in Docker
+
+The whole project (Asterisk, bridge with panel, speech synthesis, TFTP) starts with one command. It is meant for a Linux server: all containers use the `host` network mode because SIP/RTP behind Docker NAT works badly. This mode does not work on Docker Desktop (Windows/macOS).
+
+```bash
+# 1. Once: configs and passwords from templates (phone MAC without separators)
+docker compose run --rm init --mac AABBCCDDEEFF --pc-ip 192.168.1.20 --phone-ip 192.168.1.50 \
+    --opencode-url http://192.168.1.10:28894
+# 2. Build and start
+docker compose up -d --build
+docker compose ps          # every service must become healthy (the first start is long: models download themselves)
+docker compose logs -f bridge
+```
+
+- The init step prints a random panel password once (it is also in `./data/settings.json`); add `--panel-lan` to the init command to open the panel to the local network. `scripts/debian/install.sh` does this automatically.
+- `--pc-ip` here is the IP of the **Docker server** (the phone connects to it); `--opencode-url` is needed if opencode runs on another machine (see the section above for the password and firewall).
+- Settings, bindings, history and the opencode password live in `./data`, models and speech in Docker volumes. PBX configs come from `./config`.
+- Without a password the panel listens on `127.0.0.1:8090` only. With a password (`web_password`) it is reachable from the local network: `http://server:8090/login`.
+- If the phone and the server are on different subnets (traffic goes through the gateway NAT), the phone line in `config/pjsip.conf` needs `force_rport=yes` and `rewrite_contact=yes`; the TFTP server answers from port 69, so it passes through NAT.
+- Asterisk copies the configs from `./config` when the container starts: after editing `extensions.conf` or `pjsip.conf` run `docker compose restart asterisk` (when there are no calls).
+- The speech image is built for the CPU: Silero voice, RVC is not supported in the container. Speech recognition (Whisper `small`) also runs on the CPU.
+- Containers run as root; Asterisk and the bridge share the speech directory and the control socket through volumes.
+- Phone: TFTP Server 1 = server IP, power-cycle.
+- Stop: `docker compose down` (data and models are kept, `docker compose down -v` deletes the volumes).
+
+## Languages
+
+- **Panel language:** English by default; RU/EN buttons at the bottom left, the choice is stored in the browser. Server messages (settings validation errors, test results) arrive in the panel language.
+- **Voice and phone language:** the "Voice" tab, the "Voice and phone language" field (setting `lang`: `ru` or `en`, `en` by default). It changes the voice menu, questions, status, phone screens, the hint sent to the agent ("answer in Russian" / "answer in English"), recognition (Whisper `language`) and speech synthesis. Menu phrases are rebuilt in about 30 seconds; English files are stored with the `_en` suffix.
+- **English speech:** the Silero `v3_en` model (voices `en_0`...`en_117`, `en_0` by default; set with `speaker_en` in `data/voice.json` or by choosing on the "Voice" tab). The model (about 60 MB) is downloaded on first use into the speech server's model directory, which needs access to `models.silero.ai`; `scripts/download_models.py` downloads it in advance. The Piper English voice (`en_US-ryan-medium`) is a fallback when the speech server is unavailable.
+- **English limits:** the pronunciation dictionary, numbers in words and Latin transliteration work for the Russian voice only; RVC and Yandex SpeechKit (cloud) work with Russian only. The agent hint is the `voice_hint` setting: if you did not change it, it is inserted automatically in the voice language.
+- Phrase texts live in `bridge/i18n.py` (Russian and English side by side), panel texts in `bridge/static/i18n-en.js`.
+
+## Agent calls
+
+An opencode agent can call you by itself: ask a question with options and get the answer, or briefly report a result.
+
+```
+python scripts/phone_call.py ask "Deploy to prod?" --options "Yes" "No" --wait 300
+python scripts/phone_call.py notify "The build is finished"
+python scripts/phone_call.py get <id>
+```
+
+- The answer comes back as JSON (`answer`, `status`). If you do not answer within `--wait`, the question stays in voicemail (number 500, the phone lamp is lit); `get` returns the answer later.
+- Options are read out with numbers; you press a digit, say the option or give your own answer. Without options the answer is dictated freely.
+- Panel address and password: the variables `PHONE_PANEL_URL`, `PHONE_PANEL_PASSWORD`, or the file `~/.config/opencode-voip/phone.json` (`{"url": "http://server:8090", "password": "..."}`).
+- HTTP API: `POST /api/agent/call` (`kind`: `ask`/`notify`, `text`, `options`, `project`, `wait`), `GET /api/agent/call/{id}`, `GET /api/agent/calls`.
+- Agent skill: `skills/phone-call/SKILL.md`. Put it together with `scripts/phone_call.py` into `~/.config/opencode/skills/phone-call/` and the agent learns when to call.
+- Limits: text up to 800 characters, up to 6 options, up to 20 unanswered questions, entries older than a day expire.
+- Do not disturb (panel tab "Agent calls", or number 230): agent questions go to voicemail, answers do not ring the phone and stay in the history. The ntfy topic address is on the same tab: a push arrives on your mobile when an answer or question was missed.
+
+## Security
+
+- The files `config/pjsip.conf`, `config/ari.conf`, `config/SEP*.cnf.xml` and `bridge/settings.json` contain passwords and are not committed (`.gitignore`). The repository holds only `*.example` templates.
+- Without a password the web panel listens on `127.0.0.1` only. A panel password (at least 8 characters) enables network access but is sent over HTTP unencrypted: keep the panel on a trusted LAN or behind a TLS proxy. Use a unique password.
+- Anyone who knows the panel password can make the phone ring through `/api/agent/call`. The password in `~/.config/opencode-voip/phone.json` is stored in plain text, restrict the file permissions.
+- The phone XML server (port 8092) admits only the phone and PC addresses.
+- The TFTP server serves only phone files (`.xml`, `.png`, `.jar`...) and never serves PBX configs with passwords (`*.conf`).
+- The agent can run commands in your projects. Voice permissions go to the phone that controls the session, but speech recognition makes mistakes: do not answer "always" to just anything.
+
+## Limitations
+
+- The Cisco 7911 carries audio in a narrow band (G.711), so the voice sounds poorer on the phone than on PC speakers.
+- The phone web interface is enabled by `<webAccess>0</webAccess>` in `SEP<MAC>.cnf.xml` (0 is on, 1 is off); the phone must be rebooted.
+- Busy status cannot be shown on the phone display without HTTP access to the phone: use number 220.
+- Speech synthesis is not streamed: a long answer is synthesized in full before playback.
+- Voice answer to a form: if an option is not recognized and the field allows a custom option, the recognized text is accepted as is.
+- An opencode form may not be shown in the desktop client although it is available over the API; answering it by phone through the bridge works.
+- Speech recognition runs on the CPU (the `small` model); quality depends on the handset microphone. English recognition with Whisper `small` works but is weaker with a strong accent.
+- The pronunciation dictionary, Yandex and RVC are for Russian only.
+- The project was tested on one configuration (7911G, SIP firmware 9.2, Windows 10 LTSC).

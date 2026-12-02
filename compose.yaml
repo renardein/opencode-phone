@@ -1,0 +1,97 @@
+# Запуск всего проекта в Docker (рассчитано на Linux-сервер, например Debian 13).
+#
+#   1) docker compose run --rm init --mac AABBCCDDEEFF --pc-ip 192.168.1.20 --phone-ip 192.168.1.50
+#   2) docker compose up -d --build
+#
+# Все контейнеры в сетевом режиме host: SIP/RTP за NAT Docker работают плохо, а так телефон видит
+# сервер напрямую. На Docker Desktop (Windows/macOS) этот режим не подходит.
+name: opencode-voice
+
+x-bridge-build: &bridge-build
+  context: .
+  dockerfile: docker/bridge/Dockerfile
+
+services:
+  asterisk:
+    build:
+      context: .
+      dockerfile: docker/asterisk/Dockerfile
+    image: opencode-voice/asterisk
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./config:/config:ro
+      - audio:/audio
+      - asterisk-run:/var/run/asterisk
+    healthcheck:
+      test: ["CMD", "asterisk", "-rx", "core show uptime"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  tts:
+    build:
+      context: .
+      dockerfile: docker/tts/Dockerfile
+    image: opencode-voice/tts
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./data:/data
+      - models:/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=5)"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+
+  bridge:
+    build: *bridge-build
+    image: opencode-voice/bridge
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      asterisk:
+        condition: service_healthy
+      tts:
+        condition: service_started
+    volumes:
+      - ./config:/app/config:ro
+      - ./data:/data
+      - models:/models
+      - audio:/audio
+      - asterisk-run:/var/run/asterisk
+    healthcheck:
+      test: ["CMD", "/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/login', timeout=5)"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 240s
+
+  tftp:
+    build: *bridge-build
+    image: opencode-voice/bridge
+    network_mode: host
+    restart: unless-stopped
+    working_dir: /app
+    command: ["/opt/venv/bin/python", "/app/scripts/tftp_server.py", "/app/config", "0.0.0.0"]
+    volumes:
+      - ./config:/app/config:ro
+
+  # Одноразовая настройка: создаёт конфиги и пароли из шаблонов (docker compose run --rm init ...).
+  init:
+    build: *bridge-build
+    image: opencode-voice/bridge
+    profiles: ["setup"]
+    working_dir: /app
+    entrypoint: ["/opt/venv/bin/python", "/app/scripts/init_config.py"]
+    volumes:
+      - ./config:/app/config
+      - ./data:/data
+
+volumes:
+  audio:
+  asterisk-run:
+  models:

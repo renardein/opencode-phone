@@ -1,0 +1,17 @@
+[Unit]
+Description=opencode voice: сервер озвучки (Silero)
+After=network.target
+
+[Service]
+User=@USER@
+Group=asterisk
+WorkingDirectory=@APP_DIR@/bridge
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@APP_DIR@/bridge/.tts-venv/bin/python silero_server.py
+StandardOutput=append:@APP_DIR@/tts.log
+StandardError=append:@APP_DIR@/tts.err
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
