@@ -115,7 +115,7 @@ async def quick(request):
     """Быстрый набор: пункты нажимают набор номера на самом телефоне (схема Dial:)."""
     labels = {e["code"]: e["label"] for e in pbook.entries(tv)}
     items = "".join(menu_item(f"{c} {labels.get(c, '')}".strip(), f"Dial:{c}") for c in QUICK_DIAL)
-    return menu_page(tv("scr.quick"), tv("xml.choose_call"), items)
+    return menu_page(tv("scr.quick"), tv("xml.choose_item"), items)
 
 
 def _phone_name(e):
@@ -182,7 +182,7 @@ async def answer(request):
     cb = _cb["viewed"]
     if cb and e.get("heard") is False:
         await cb(e["id"])
-    text = f"{tv('xml.request')}{clip(e.get('prompt'), 200)}\n\n{e.get('answer') or tv('xml.no_text')}"
+    text = f"{e.get('answer') or tv('xml.no_text')}\n\n{tv('xml.request')}{clip(e.get('prompt'), 200)}"
     return text_page(f"{names.project_name(e.get('project', ''))} / {e.get('session', '')}", text)
 
 

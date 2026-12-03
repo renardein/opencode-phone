@@ -28,6 +28,7 @@ flowchart LR
 - [Session numbers and the phone book](#session-numbers-and-the-phone-book)
 - [Phone features (Cisco 7911)](#phone-features-cisco-7911)
 - [Usage and cost](#usage-and-cost)
+- [Phone screens](#phone-screens)
 - [Languages](#languages)
 - [Agent calls](#agent-calls)
 - [Security](#security)
@@ -189,6 +190,41 @@ These use the phone's own screen and call signalling. They are tested with stubs
 - The **Overview** tab shows totals for 24 hours, 7 days, 30 days and all time, a breakdown by project, and the usage of all opencode (the app included) for 30 days with the top models. Each answer in the **History** tab shows its own usage. The same data is at `GET /api/usage`.
 - Tokens are input + output + reasoning. Cache tokens are stored with the request but are not in the headline numbers, because they are counted in hundreds of millions.
 - Limits: requests made before this feature have no usage; if the same session is used in the app at the same time, the number also includes that work; a model without a price shows `$0`; the usage of all opencode comes from an experimental opencode endpoint and may be missing (the panel then shows "No data").
+
+## Phone screens
+
+Real screenshots of a Cisco 7911 (192×64 monochrome display), taken from the phone with `/CGI/Screenshot` and scaled up 3×. The content is the bridge's own XML pages with sample data. The soft key labels come from the phone's firmware language.
+
+<table>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/en/01-idle.png" width="384" alt="Idle screen"><br><sub>Idle screen</sub></td>
+<td align="center"><img src="docs/screenshots/phone/en/02-services.png" width="384" alt="Services menu"><br><sub>Services menu</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/en/03-status.png" width="384" alt="Status"><br><sub>Status</sub></td>
+<td align="center"><img src="docs/screenshots/phone/en/04-needs-answer.png" width="384" alt="Needs your answer"><br><sub>Needs your answer</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/en/05-permission.png" width="384" alt="Permission request"><br><sub>Permission request</sub></td>
+<td align="center"><img src="docs/screenshots/phone/en/06-question.png" width="384" alt="Agent question"><br><sub>Agent question</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/en/07-form.png" width="384" alt="Form question"><br><sub>Form question</sub></td>
+<td align="center"><img src="docs/screenshots/phone/en/08-answer-sent.png" width="384" alt="Answer sent"><br><sub>Answer sent</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/en/09-tasks.png" width="384" alt="Tasks"><br><sub>Tasks</sub></td>
+<td align="center"><img src="docs/screenshots/phone/en/10-stop-task.png" width="384" alt="Stop a task"><br><sub>Stop a task</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/en/11-quick-dial.png" width="384" alt="Quick dial"><br><sub>Quick dial</sub></td>
+<td align="center"><img src="docs/screenshots/phone/en/12-answers.png" width="384" alt="Agent answers"><br><sub>Agent answers</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/en/13-answer.png" width="384" alt="Answer text"><br><sub>Answer text</sub></td>
+<td align="center"><img src="docs/screenshots/phone/en/14-phone-book.png" width="384" alt="Phone book"><br><sub>Phone book</sub></td>
+</tr>
+</table>
 
 ## Languages
 

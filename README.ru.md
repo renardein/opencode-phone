@@ -28,6 +28,7 @@ flowchart LR
 - [Номера сессий и телефонная книга](#номера-сессий-и-телефонная-книга)
 - [Функции телефона (Cisco 7911)](#функции-телефона-cisco-7911)
 - [Расход и стоимость](#расход-и-стоимость)
+- [Экраны телефона](#экраны-телефона)
 - [Языки](#языки)
 - [Звонки агента](#звонки-агента)
 - [Безопасность](#безопасность)
@@ -189,6 +190,41 @@ docker compose logs -f bridge
 - Вкладка **«Обзор»** показывает итоги за 24 часа, 7 дней, 30 дней и всё время, разбивку по проектам и использование всего opencode (включая приложение) за 30 дней с лидирующими моделями. В **«Истории»** у каждого ответа указан его расход. Те же данные доступны по `GET /api/usage`.
 - Токены считаются как вход + выход + рассуждения. Токены кэша сохраняются вместе с запросом, но в общие числа не входят: их сотни миллионов.
 - Ограничения: у запросов, сделанных до этой функции, расхода нет; если ту же сессию одновременно используют в приложении, число включает и эту работу; у модели без цены будет `$0`; использование всего opencode берётся из экспериментального endpoint opencode и может отсутствовать (панель тогда покажет «Нет данных»).
+
+## Экраны телефона
+
+Настоящие снимки экрана Cisco 7911 (монохромный дисплей 192×64), снятые с телефона через `/CGI/Screenshot` и увеличенные в 3 раза. Содержимое — XML-страницы самого моста с тестовыми данными. Подписи программных клавиш берутся из языка прошивки телефона.
+
+<table>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/ru/01-idle.png" width="384" alt="Экран простоя"><br><sub>Экран простоя</sub></td>
+<td align="center"><img src="docs/screenshots/phone/ru/02-services.png" width="384" alt="Меню сервисов"><br><sub>Меню сервисов</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/ru/03-status.png" width="384" alt="Статус"><br><sub>Статус</sub></td>
+<td align="center"><img src="docs/screenshots/phone/ru/04-needs-answer.png" width="384" alt="Ждут ответа"><br><sub>Ждут ответа</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/ru/05-permission.png" width="384" alt="Запрос разрешения"><br><sub>Запрос разрешения</sub></td>
+<td align="center"><img src="docs/screenshots/phone/ru/06-question.png" width="384" alt="Вопрос агента"><br><sub>Вопрос агента</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/ru/07-form.png" width="384" alt="Вопрос формы"><br><sub>Вопрос формы</sub></td>
+<td align="center"><img src="docs/screenshots/phone/ru/08-answer-sent.png" width="384" alt="Ответ отправлен"><br><sub>Ответ отправлен</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/ru/09-tasks.png" width="384" alt="Задачи"><br><sub>Задачи</sub></td>
+<td align="center"><img src="docs/screenshots/phone/ru/10-stop-task.png" width="384" alt="Остановка задачи"><br><sub>Остановка задачи</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/ru/11-quick-dial.png" width="384" alt="Быстрый набор"><br><sub>Быстрый набор</sub></td>
+<td align="center"><img src="docs/screenshots/phone/ru/12-answers.png" width="384" alt="Ответы агента"><br><sub>Ответы агента</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone/ru/13-answer.png" width="384" alt="Текст ответа"><br><sub>Текст ответа</sub></td>
+<td align="center"><img src="docs/screenshots/phone/ru/14-phone-book.png" width="384" alt="Телефонная книга"><br><sub>Телефонная книга</sub></td>
+</tr>
+</table>
 
 ## Языки
 
