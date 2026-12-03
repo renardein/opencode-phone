@@ -39,7 +39,8 @@ def text_page(title, text, prompt=""):
 
 @web.middleware
 async def lan_only(request, handler):
-    allowed = {settings.get("phone_ip"), settings.get("pc_ip"), "127.0.0.1", "::1"}
+    # телефон в другой подсети: его запросы приходят с адреса шлюза (NAT), поэтому шлюз тоже пускаем
+    allowed = {settings.get("phone_ip"), settings.get("pc_ip"), settings.get("phone_gateway"), "127.0.0.1", "::1"}
     if request.remote not in allowed:
         raise web.HTTPForbidden()
     return await handler(request)

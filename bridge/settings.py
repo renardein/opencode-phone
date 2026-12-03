@@ -42,6 +42,7 @@ DEFAULTS = {
     "caller_id": '"opencode" <200>',
     "wsl_distro": "Ubuntu",
     "phone_ip": "192.168.1.50",
+    "phone_gateway": "",
     "pc_ip": "192.168.1.10",
     "xml_port": 8092,
     "mwi": True,
@@ -144,6 +145,11 @@ def _validate(k, v):
         v = str(v)
         if len(v) < 8 or re.search(r"\s", v):
             raise ValueError(_t("val.web_password"))
+        return v
+    if k == "phone_gateway":
+        v = str(v).strip()
+        if v and not re.match(r"^(\d{1,3}\.){3}\d{1,3}$", v):
+            raise ValueError("phone_gateway: нужен IPv4-адрес шлюза или пусто")
         return v
     if k in ("phone_ip", "pc_ip"):
         v = str(v).strip()

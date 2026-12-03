@@ -115,6 +115,7 @@ docker compose logs -f bridge
 - Settings, bindings, history and the opencode password live in `./data`, models and speech in Docker volumes. PBX configs come from `./config`.
 - Without a password the panel listens on `127.0.0.1:8090` only. With a password (`web_password`) it is reachable from the local network: `http://server:8090/login`.
 - If the phone and the server are on different subnets (traffic goes through the gateway NAT), the phone line in `config/pjsip.conf` needs `force_rport=yes` and `rewrite_contact=yes`; the TFTP server answers from port 69, so it passes through NAT.
+- If the phone is on another subnet, its requests reach the server from the gateway address (NAT). Set `phone_gateway` to that address (panel settings or `data/settings.json`) so the phone can read the phone book (`/xml/*` on port 8092); other hosts stay blocked.
 - Asterisk copies the configs from `./config` when the container starts: after editing `extensions.conf` or `pjsip.conf` run `docker compose restart asterisk` (when there are no calls).
 - The speech image is built for the CPU: Silero voice, RVC is not supported in the container. Speech recognition (Whisper `small`) also runs on the CPU.
 - Containers run as root; Asterisk and the bridge share the speech directory and the control socket through volumes.
@@ -126,6 +127,7 @@ docker compose logs -f bridge
 - **Session codes** tab: in "Add a number", pick a project and press **Get a number** next to a session (or next to "New session on every call"). The number (300–399) is assigned automatically; you do not type a code. **Remove number** frees it.
 - **My numbers** lists every assigned number with its session, project and settings. **Edit** sets the mode, model and effort for calls to that number; an empty value means default.
 - **Phone book** tab lists every number you can dial from phone 1001: the service numbers (200, 210, 220, 230, 0, 500), the session numbers and the phone line. Search works by number and name. The same list is available at `GET /api/phonebook` (requires the panel password).
+- **On the phone:** press **Contacts** (Directories) on the Cisco 7911 to see the same list: service numbers and session numbers, without the phone line 1001. The phone fetches it on each press, so no reboot is needed. The list is also in the phone's Services menu as "Phone book"; it is not pushed to the screen.
 
 ## Languages
 
