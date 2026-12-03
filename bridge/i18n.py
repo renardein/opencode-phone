@@ -185,6 +185,7 @@ M = {
     "ac.kind": ("kind: ask или notify", "kind: ask or notify"),
     "ac.text": ("Текст должен быть от 1 до 800 символов", "The text must be 1 to 800 characters"),
     "ac.many": ("Слишком много неотвеченных вопросов, сначала разберите голосовую почту (номер 500)", "Too many unanswered questions, please clear voicemail first (number 500)"),
+    "pb.title": ("Телефонная книга", "Phone book"),
     "pb.200.name": ("Вызов агента", "Call the agent"),
     "pb.200.detail": ("Меню: проект, сессия, диктовка запроса", "Menu: project, session, dictated request"),
     "pb.210.name": ("Последние ответы", "Latest answers"),

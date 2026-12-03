@@ -16,6 +16,7 @@ import agentcfg
 import bindings
 import history
 import oc
+import phonebook as pbook
 import pron
 import settings
 import sysutil
@@ -49,27 +50,8 @@ async def sessions(request):
     return web.json_response([{"id": s["id"], "title": s.get("title") or s["id"]} for s in items])
 
 
-PB_SERVICE = ("200", "210", "220", "230", "0", "500")
-
-
 async def phonebook(request):
-    items = [
-        {"code": c, "kind": "service", "label": t(f"pb.{c}.name"), "detail": t(f"pb.{c}.detail")}
-        for c in PB_SERVICE
-    ]
-    for code, b in sorted(bindings.load().items()):
-        items.append(
-            {
-                "code": code,
-                "kind": "session",
-                "label": b.get("name") or "",
-                "detail": (b.get("title") or "") if b.get("session_id") else t("api.new_session"),
-            }
-        )
-    ep = settings.get("phone_endpoint") or ""
-    if ep:
-        items.append({"code": ep.split("/")[-1], "kind": "line", "label": t("pb.line.name"), "detail": ep})
-    return web.json_response({"items": items})
+    return web.json_response({"items": pbook.entries(t)})
 
 
 async def get_bindings(request):

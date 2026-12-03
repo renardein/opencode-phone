@@ -6,6 +6,7 @@ from aiohttp import BasicAuth, ClientSession, ClientTimeout, web
 
 import bindings
 import history
+import phonebook as pbook
 import settings
 from i18n import tv
 
@@ -50,20 +51,26 @@ async def services(request):
         f"<CiscoIPPhoneMenu><Title>opencode</Title><Prompt>{escape(tv('xml.choose_item'))}</Prompt>"
         f"<MenuItem><Name>{escape(tv('xml.status'))}</Name><URL>{b}/xml/status</URL></MenuItem>"
         f"<MenuItem><Name>{escape(tv('xml.answers'))}</Name><URL>{b}/xml/answers</URL></MenuItem>"
-        f"<MenuItem><Name>{escape(tv('xml.codes'))}</Name><URL>{b}/xml/directory</URL></MenuItem>"
+        f"<MenuItem><Name>{escape(tv('pb.title'))}</Name><URL>{b}/xml/directory</URL></MenuItem>"
         "</CiscoIPPhoneMenu>"
     )
 
 
+def _phone_name(e):
+    name = f"{e['code']} {e['label']}"
+    return f"{name}: {e['detail']}" if e["kind"] == "session" else name
+
+
 async def directory(request):
-    entries = [(tv("xml.agent_menu"), "200"), (tv("xml.last_answer"), "210")]
-    for code, b in sorted(bindings.load().items()):
-        entries.append((f"{code} {b.get('name', '')}: {b.get('title', '')}", code))
     body = "".join(
-        f"<DirectoryEntry><Name>{escape(clip(n, 60))}</Name><Telephone>{escape(t)}</Telephone></DirectoryEntry>"
-        for n, t in entries
+        f"<DirectoryEntry><Name>{escape(clip(_phone_name(e), 60))}</Name><Telephone>{escape(e['code'])}</Telephone></DirectoryEntry>"
+        for e in pbook.entries(tv)
+        if e["kind"] != "line"
     )
-    return xml(f"<CiscoIPPhoneDirectory><Title>{escape(tv('xml.sessions_title'))}</Title><Prompt>{escape(tv('xml.choose_call'))}</Prompt>{body}</CiscoIPPhoneDirectory>")
+    return xml(
+        f"<CiscoIPPhoneDirectory><Title>{escape(clip(tv('pb.title'), 30))}</Title>"
+        f"<Prompt>{escape(tv('xml.choose_call'))}</Prompt>{body}</CiscoIPPhoneDirectory>"
+    )
 
 
 async def status(request):
