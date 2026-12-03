@@ -17,6 +17,7 @@ Cisco 7911 --SIP--> Asterisk (WSL) --ARI--> bridge (Python)
 - Agent answers by a call to the phone (auto-answer), to the PC speakers, or both. After an answer you can dictate a follow-up.
 - Voice confirmation of agent permissions (allow / reject / always).
 - Short numbers: **200** call the agent, **210** latest answers (the "Messages" button) and agent voicemail, **220** spoken status (tasks, unheard answers, voicemail), **230** do-not-disturb toggle, **0** operator (name the project and session by voice), **300-399** bound sessions, **500** agent voicemail.
+- Session numbers: give any session its own number 300–399 from the **Session codes** tab (one click, the number is assigned automatically), with its own mode, model and effort. The **Phone book** tab lists every number you can dial.
 - Agent questions by phone: opencode forms (several questions with options, multi-select, custom option, yes/no) and questions sent with `phone_call.py`. Options are chosen by digit or by voice, and any digit interrupts playback.
 - Staying on the line: after dictation the bridge stays on the line and reads the answer in the same call (it says "working" every 10 seconds); permissions and agent questions are asked there too. If the task takes longer than `stay_on_line_sec` (default 30, panel tab "Agent calls"; 0 means always call back) or you press `#`, the bridge says it will call back and calls later. If you hang up yourself, the answer also arrives as a call.
 - The agent can call you by itself (the `phone-call` skill); unanswered items go to voicemail and the phone message lamp lights.
@@ -24,7 +25,7 @@ Cisco 7911 --SIP--> Asterisk (WSL) --ARI--> bridge (Python)
 - Recognition hint: Whisper receives the project names, so it makes fewer mistakes with names.
 - Message lamp on the phone, answer text and status on the phone screen (Cisco XML services).
 - Choice of mode (Plan/Build), model and effort; voice choice, pronunciation dictionary, answer history, speech cache.
-- Web control panel: `http://127.0.0.1:8090` (tabs: overview, session codes, agent and model, agent calls, voice, pronunciation, integrations, history, log).
+- Web control panel: `http://127.0.0.1:8090` (tabs: overview, phone book, session codes, agent and model, agent calls, voice, pronunciation, integrations, history, log).
 - Two languages: Russian and English. The voice/phone language (menu, phrases, recognition, synthesis) and the panel language are chosen independently (see "Languages").
 - Works without a GPU (Silero on CPU, RVC switches off automatically).
 
@@ -119,6 +120,12 @@ docker compose logs -f bridge
 - Containers run as root; Asterisk and the bridge share the speech directory and the control socket through volumes.
 - Phone: TFTP Server 1 = server IP, power-cycle.
 - Stop: `docker compose down` (data and models are kept, `docker compose down -v` deletes the volumes).
+
+## Session numbers and the phone book
+
+- **Session codes** tab: in "Add a number", pick a project and press **Get a number** next to a session (or next to "New session on every call"). The number (300–399) is assigned automatically; you do not type a code. **Remove number** frees it.
+- **My numbers** lists every assigned number with its session, project and settings. **Edit** sets the mode, model and effort for calls to that number; an empty value means default.
+- **Phone book** tab lists every number you can dial from phone 1001: the service numbers (200, 210, 220, 230, 0, 500), the session numbers and the phone line. Search works by number and name. The same list is available at `GET /api/phonebook` (requires the panel password).
 
 ## Languages
 
