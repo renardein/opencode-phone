@@ -4,12 +4,33 @@
 
 Управление сессиями [opencode](https://opencode.ai) по телефону. Вы звоните с IP-телефона Cisco 7911 (SIP), голосом диктуете запрос, агент выполняет его в выбранном проекте и сессии, а результат озвучивается обратным звонком.
 
+```mermaid
+flowchart LR
+  phone["SIP-телефон<br/>(Cisco 7911 или другой)"] -- "SIP / RTP" --> ast["Asterisk<br/>АТС + ARI"]
+  ast -- "события ARI и аудио" --> bridge["Мост (Python)<br/>меню, диктовка, голосовая почта, панель"]
+  bridge -- "HTTP API opencode" --> oc["opencode<br/>на вашем ПК или сервере"]
+  bridge -- "распознавание речи" --> stt["Whisper (CPU)"]
+  bridge -- "синтез речи" --> tts["Silero TTS, сервер<br/>(RVC опционально)"]
+  bridge -- "push (необязательно)" --> ntfy["ntfy"]
+  bridge -- "XML-страницы (Cisco)" --> phone
+  tftp["TFTP<br/>конфиг телефона"] -. "конфиг (Cisco)" .-> phone
 ```
-Cisco 7911 ──SIP──> Asterisk (WSL) ──ARI──> мост (Python)
-                                              ├─ распознавание речи: faster-whisper
-                                              ├─ API opencode (CLI `opencode api`)
-                                              └─ озвучка: Silero (+ RVC) на отдельном сервере
-```
+
+## Содержание
+
+- [Возможности](#возможности)
+- [Скриншоты](#скриншоты)
+- [Требования](#требования)
+- [Установка](#установка)
+- [Запуск](#запуск)
+- [Отдельный сервер (opencode на другом ПК)](#отдельный-сервер-opencode-на-другом-пк)
+- [Запуск в Docker](#запуск-в-docker)
+- [Номера сессий и телефонная книга](#номера-сессий-и-телефонная-книга)
+- [Языки](#языки)
+- [Звонки агента](#звонки-агента)
+- [Безопасность](#безопасность)
+- [Ограничения](#ограничения)
+- [Благодарности](#благодарности)
 
 ## Возможности
 
@@ -29,12 +50,25 @@ Cisco 7911 ──SIP──> Asterisk (WSL) ──ARI──> мост (Python)
 - Два языка: русский и английский. Язык голоса и телефона (меню, фразы, распознавание, озвучка) и язык панели выбираются независимо (см. «Языки»).
 - Работает без видеокарты (Silero на CPU, RVC отключается автоматически).
 
+## Скриншоты
+
+<table>
+<tr>
+<td align="center"><img src="docs/screenshots/overview.png" width="480" alt="Обзор"><br><sub>Обзор</sub></td>
+<td align="center"><img src="docs/screenshots/session-codes.png" width="480" alt="Коды сессий"><br><sub>Коды сессий</sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/screenshots/phone-book.png" width="480" alt="Телефонная книга"><br><sub>Телефонная книга</sub></td>
+<td align="center"><img src="docs/screenshots/agent-calls.png" width="480" alt="Звонки агента"><br><sub>Звонки агента</sub></td>
+</tr>
+</table>
+
 ## Требования
 
 - Windows 10/11 с WSL1 (WSL2 с NAT не подходит: телефон не достучится до UDP SIP/RTP).
 - Ubuntu в WSL с Asterisk 18+ и ffmpeg (`scripts/install-asterisk.sh`).
 - Python 3.12, opencode (десктоп или CLI).
-- Cisco 7911G с SIP-прошивкой в той же сети.
+- Cisco 7911G с SIP-прошивкой в той же сети или любой другой SIP-телефон с G.711 и DTMF по RFC 4733 (см. [docs/sip-phones.ru.md](docs/sip-phones.ru.md)).
 - Видеокарта NVIDIA — необязательно, нужна только для RVC.
 
 ## Установка
@@ -99,6 +133,8 @@ cd bridge; .\.venv\Scripts\python bridge.py                 # мост + веб-
 ## Запуск в Docker
 
 Весь проект (Asterisk, мост с панелью, озвучка, TFTP) поднимается одной командой. Рассчитано на Linux-сервер: все контейнеры работают в сетевом режиме `host`, потому что SIP/RTP за NAT Docker работают плохо. На Docker Desktop (Windows/macOS) этот режим не подходит.
+
+Пошаговое руководство с портами, обновлением, резервными копиями и решением проблем: [docs/docker.ru.md](docs/docker.ru.md).
 
 ```bash
 # 1. Один раз: конфиги и пароли из шаблонов (MAC телефона без разделителей)
