@@ -170,6 +170,8 @@
   pre { margin: 0; padding: 14px 16px; font: 12.5px/1.6 var(--mono); background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: 68vh; tab-size: 4; }
   audio { width: 100%; margin-top: 10px; height: 36px; }
   .searchbar { margin-bottom: 4px; }
+  [hidden] { display: none !important; }
+  td.actions { text-align: right; white-space: nowrap; }
   .tag { display: inline-block; font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--sunken); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
   #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 12px); background: var(--ink); color: var(--ground); padding: 10px 18px; border-radius: 10px; opacity: 0; transition: opacity .25s var(--ease), transform .25s var(--ease); pointer-events: none; font-size: 14px; box-shadow: var(--shadow); }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
@@ -268,30 +270,35 @@
     <!-- КОДЫ СЕССИЙ -->
     <section id="tab-bindings">
       <h2>Коды сессий</h2>
+      <p class="help" style="margin-top:-10px">Каждой сессии можно дать свой номер 300–399. Наберите его на телефоне, и вы сразу попадёте в эту сессию.</p>
+
       <div class="panel">
-        <p class="help">Привяжите код 300–399 к проекту и сессии. Набрав его на телефоне (или введя после снятия трубки), вы сразу попадёте в нужную сессию.</p>
-        <div class="fields">
-          <div class="field"><label for="code">Добавочный код (300–399)</label><input id="code" inputmode="numeric" maxlength="3" placeholder="301"></div>
-          <div class="field"><label for="project">Проект</label><select id="project"></select></div>
-          <div class="field full"><label for="session">Сессия</label><select id="session"></select></div>
-          <div class="field"><label for="bagent">Режим для этого кода</label><select id="bagent"></select></div>
-          <div class="field"><label for="bmodel">Модель для этого кода</label><select id="bmodel"></select></div>
-          <div class="field"><label for="bvariant">Усилия (effort) для этого кода</label><select id="bvariant"></select></div>
-        </div>
-        <div class="row"><button class="primary" id="save">Сохранить привязку</button></div>
-        <div id="msg" class="msg" role="status"></div>
-      </div>
-      <div class="panel">
+        <h3>Мои номера</h3>
         <table>
-          <thead><tr><th>Код</th><th>Проект</th><th>Сессия</th><th></th></tr></thead>
+          <thead><tr><th>Номер</th><th>Сессия</th><th>Проект</th><th>Настройки</th><th></th></tr></thead>
           <tbody id="rows"></tbody>
         </table>
-        <p id="empty" class="muted" style="display:none">Привязок пока нет.</p>
+        <p id="empty" class="muted" style="display:none">Номеров пока нет. Выберите проект ниже и дайте номер сессии.</p>
+        <div id="msg" class="msg" role="status"></div>
       </div>
+
+      <div class="panel" id="edpanel" hidden>
+        <h3 id="edtitle"></h3>
+        <p class="help">Режим, модель и усилия для звонков на этот номер. Пустое значение — по умолчанию.</p>
+        <div class="fields">
+          <div class="field"><label for="eagent">Режим</label><select id="eagent"></select></div>
+          <div class="field"><label for="emodel">Модель</label><select id="emodel"></select></div>
+          <div class="field"><label for="evariant">Усилия (effort)</label><select id="evariant"></select></div>
+        </div>
+        <div class="row"><button class="primary" id="esave">Сохранить</button><button id="ecancel">Отмена</button></div>
+        <div id="emsg" class="msg" role="status"></div>
+      </div>
+
       <div class="panel">
-        <h3>Сессии выбранного проекта</h3>
-        <p class="help">Проект берётся из списка выше. Назначьте сессии номер, и её можно будет набрать с телефона.</p>
-        <table>
+        <h3>Добавить номер</h3>
+        <p class="help">Выберите проект, затем нажмите «Получить номер» у нужной сессии. Номер назначится сам.</p>
+        <div class="fields"><div class="field full"><label for="project">Проект</label><select id="project"></select></div></div>
+        <table style="margin-top:12px">
           <thead><tr><th>Сессия</th><th>Номер</th><th></th></tr></thead>
           <tbody id="sesrows"></tbody>
         </table>
@@ -707,84 +714,107 @@ async function loadLog() {
 }
 
 /* ---------- коды сессий ---------- */
+let BINDINGS = {};
+let EDITING = null;
+function nextFreeCode(b) { for (let c = 300; c < 400; c++) if (!b[c]) return String(c); return ""; }
+function settingsText(v) { return [v.agent, v.model, v.variant].filter(Boolean).join(" · ") || T("По умолчанию"); }
 async function loadProjects() {
   const ps = await j("/api/projects");
   $("project").innerHTML = ps.map(p => `<option value="${esc(p.dir)}">${esc(p.name)} — ${esc(p.dir)}</option>`).join("");
-  await loadSessions();
+  await renderSessions();
 }
-async function loadSessions() {
-  const dir = $("project").value;
-  const ss = dir ? await j("/api/sessions?dir=" + encodeURIComponent(dir)) : [];
-  $("session").innerHTML = `<option value="${NEW}">${T("Новая сессия при каждом звонке")}</option>` +
-    ss.map(s => `<option value="${esc(s.id)}">${esc(s.title)}</option>`).join("");
+async function loadBindings() {
+  BINDINGS = await j("/api/bindings");
+  const codes = Object.keys(BINDINGS).sort();
+  $("rows").innerHTML = codes.map(c => {
+    const v = BINDINGS[c];
+    const session = v.session_id ? v.title : T("Новая сессия при каждом звонке");
+    return `<tr><td class="code">${c}</td><td>${esc(session)}</td><td>${esc(v.name)}<div class="muted">${esc(v.dir)}</div></td>` +
+      `<td class="muted">${esc(settingsText(v))}</td>` +
+      `<td class="actions"><button data-edit="${c}">${T("Изменить")}</button> <button data-remove="${c}">${T("Убрать номер")}</button></td></tr>`;
+  }).join("");
+  $("empty").style.display = codes.length ? "none" : "block";
+  if (EDITING && !BINDINGS[EDITING]) closeEditor();
   await renderSessions();
 }
 async function renderSessions() {
   const dir = $("project").value;
   if (!dir) { $("sesrows").innerHTML = ""; return; }
-  const [ss, b] = await Promise.all([j("/api/sessions?dir=" + encodeURIComponent(dir)), j("/api/bindings")]);
-  const codeBySession = {};
-  for (const [code, v] of Object.entries(b)) if (v.session_id) codeBySession[v.session_id] = code;
-  $("sesrows").innerHTML = ss.length ? ss.map(s => {
-    const code = codeBySession[s.id];
-    const action = code
-      ? `<button data-unbind="${esc(code)}">${T("Снять ")}${esc(code)}</button>`
-      : `<button data-bind="${esc(s.id)}" data-title="${esc(s.title)}">${T("Назначить номер")}</button>`;
-    return `<tr><td>${esc(s.title)}</td><td class="code">${code ? esc(code) : "—"}</td><td>${action}</td></tr>`;
-  }).join("") : `<tr><td colspan="3" class="muted">${T("В этом проекте сессий нет.")}</td></tr>`;
+  const ss = await j("/api/sessions?dir=" + encodeURIComponent(dir));
+  const mine = Object.entries(BINDINGS).filter(([, v]) => v.dir === dir);
+  const bySession = {};
+  for (const [c, v] of mine) if (v.session_id) bySession[v.session_id] = c;
+  const newCode = (mine.find(([, v]) => !v.session_id) || [])[0];
+  const button = (code, attrs) => code
+    ? `<button data-remove="${code}">${T("Убрать номер")}</button>`
+    : `<button ${attrs}>${T("Получить номер")}</button>`;
+  const newRow = `<tr><td>${esc(T("Новая сессия при каждом звонке"))}</td><td class="code">${newCode || "—"}</td>` +
+    `<td>${button(newCode, 'data-give="new"')}</td></tr>`;
+  const rows = ss.map(s => {
+    const code = bySession[s.id];
+    return `<tr><td>${esc(s.title)}</td><td class="code">${code || "—"}</td>` +
+      `<td>${button(code, `data-give="${esc(s.id)}" data-title="${esc(s.title)}"`)}</td></tr>`;
+  }).join("");
+  $("sesrows").innerHTML = newRow + (rows || `<tr><td colspan="3" class="muted">${T("В этом проекте сессий нет.")}</td></tr>`);
+}
+async function giveNumber(sid, title) {
+  BINDINGS = await j("/api/bindings");
+  const code = nextFreeCode(BINDINGS);
+  if (!code) throw new Error(T("Все номера 300–399 заняты"));
+  const isNew = sid === "new";
+  await put("/api/bindings", { code, dir: $("project").value, session_id: isNew ? null : sid, title: isNew ? "" : title });
+  return code;
 }
 $("sesrows").addEventListener("click", async (e) => {
-  const unbind = e.target.closest("[data-unbind]");
-  const bind = e.target.closest("[data-bind]");
-  if (!unbind && !bind) return;
+  const give = e.target.closest("[data-give]"), rem = e.target.closest("[data-remove]");
+  if (!give && !rem) return;
   try {
-    if (unbind) {
-      await j("/api/bindings/" + unbind.dataset.unbind, { method: "DELETE" });
+    if (rem) {
+      await j("/api/bindings/" + rem.dataset.remove, { method: "DELETE" });
+      say("msg", T("Номер убран"), "ok");
     } else {
-      const b = await j("/api/bindings");
-      const code = nextFreeCode(b);
-      if (!code) { say("sesmsg", T("Все номера 300–399 заняты"), "err"); return; }
-      await put("/api/bindings", { code, dir: $("project").value, session_id: bind.dataset.bind, title: bind.dataset.title });
+      const code = await giveNumber(give.dataset.give, give.dataset.title);
       say("sesmsg", T("Номер ") + code + T(" назначен"), "ok");
     }
     await loadBindings();
-  } catch (err) { say("sesmsg", err.message, "err"); }
+  } catch (err) { say(rem ? "msg" : "sesmsg", err.message, "err"); }
 });
-function nextFreeCode(b) { for (let c = 300; c < 400; c++) if (!b[c]) return String(c); return ""; }
-
-async function loadBindings() {
-  const b = await j("/api/bindings");
-  const codes = Object.keys(b).sort();
-  $("rows").innerHTML = codes.map(c => `
-    <tr>
-      <td class="code">${c}</td>
-      <td>${esc(b[c].name)}<div class="muted">${esc(b[c].dir)}</div></td>
-      <td>${esc(b[c].title || "")}<div class="muted">${esc([b[c].agent, b[c].model, b[c].variant].filter(Boolean).join(" · "))}</div></td>
-      <td><button onclick="delBinding('${c}')">${T("Удалить")}</button></td>
-    </tr>`).join("");
-  $("empty").style.display = codes.length ? "none" : "block";
-  if (!$("code").value) $("code").value = nextFreeCode(b);
-  await renderSessions();
+$("rows").addEventListener("click", async (e) => {
+  const ed = e.target.closest("[data-edit]"), rem = e.target.closest("[data-remove]");
+  if (!ed && !rem) return;
+  try {
+    if (ed) return openEditor(ed.dataset.edit);
+    await j("/api/bindings/" + rem.dataset.remove, { method: "DELETE" });
+    say("msg", T("Номер убран"), "ok");
+    await loadBindings();
+  } catch (err) { say("msg", err.message, "err"); }
+});
+function openEditor(code) {
+  const v = BINDINGS[code];
+  if (!v) return;
+  EDITING = code;
+  $("edtitle").textContent = T("Настройки номера ") + code + " — " + (v.session_id ? v.title : T("Новая сессия при каждом звонке"));
+  fillAgentSelects("e", v);
+  $("edpanel").hidden = false;
+  say("emsg", "");
+  $("edpanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
-async function delBinding(code) {
-  await j("/api/bindings/" + code, { method: "DELETE" });
-  await loadBindings();
-}
-$("project").addEventListener("change", loadSessions);
-$("save").addEventListener("click", async () => {
-  const sel = $("session");
-  const sessionId = sel.value;
-  const title = sessionId ? sel.options[sel.selectedIndex].text : T("новая сессия");
+function closeEditor() { EDITING = null; $("edpanel").hidden = true; }
+$("ecancel").addEventListener("click", closeEditor);
+$("esave").addEventListener("click", async () => {
+  const v = BINDINGS[EDITING];
+  if (!v) return;
   try {
     await put("/api/bindings", {
-      code: $("code").value.trim(), dir: $("project").value, session_id: sessionId, title,
-      agent: $("bagent").value, model: $("bmodel").value, variant: $("bvariant").value,
+      code: EDITING, dir: v.dir, session_id: v.session_id || null, title: v.title || "",
+      agent: $("eagent").value, model: $("emodel").value, variant: $("evariant").value,
     });
-    say("msg", T("Сохранено"), "ok");
-    $("code").value = "";
+    closeEditor();
+    toast(T("Сохранено"));
     await loadBindings();
-  } catch (e) { say("msg", e.message, "err"); }
+  } catch (e) { say("emsg", e.message, "err"); }
 });
+$("project").addEventListener("change", renderSessions);
 
 /* ---------- агент и модель ---------- */
 let AGENT_OPTS = null;
@@ -805,7 +835,6 @@ function fillAgentSelects(prefix, s) {
 async function loadAgentOptions() {
   AGENT_OPTS = await j("/api/agent-options");
   fillAgentSelects("d", AGENT_OPTS.settings);
-  fillAgentSelects("b", {});
 }
 $("agentsave").addEventListener("click", async () => {
   try {
