@@ -511,14 +511,30 @@ async def inline_ask(live, factory):
     return await done
 
 
+async def tree_items(sid, getter):
+    """Разрешения или формы со всей ветки сессии. Каждому элементу добавляются _sid (кто спрашивает) и _sub (имя сабагента)."""
+    out = []
+    for node in await oc.session_tree(sid):
+        try:
+            items = await getter(node["id"])
+        except Exception as e:
+            log("tree poll failed:", node["id"], repr(e))
+            continue
+        for it in items:
+            it["_sid"] = node["id"]
+            it["_sub"] = node["title"] if node["child"] else ""
+            out.append(it)
+    return out
+
+
+def with_sub(title, sub):
+    return f"{title}, {tv('sub.label', name=short(sub, 40))}" if sub else title
+
+
 async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=frozenset()):
     tries = {}
     while not stop.is_set():
-        try:
-            perms = await oc.list_permissions(sid)
-        except Exception as e:
-            log("permission poll failed:", repr(e))
-            perms = []
+        perms = await tree_items(sid, oc.list_permissions)
         sync_screen_perms(sid, perms, pname, skip)
         for p in perms:
             rid = p["id"]
@@ -527,20 +543,16 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
             if tries.get(rid, 0) >= 3:
                 continue
             tries[rid] = tries.get(rid, 0) + 1
-            perm_ctx[rid] = {"text": permission_text(pname, title, p), "sid": sid, "replied": False}
+            perm_ctx[rid] = {"text": permission_text(pname, with_sub(title, p["_sub"]), p), "sid": p["_sid"], "replied": False}
             jobs[jid]["state"] = tv("state.perm")
-            log("permission asked:", p.get("action"), p.get("resources"))
+            log("permission asked:", p.get("action"), p.get("resources"), ("subagent " + p["_sub"]) if p["_sub"] else "")
             asked = live_active(live) and await inline_ask(live, lambda rid=rid: handle_permission(ari, live["cid"], rid))
             if not asked:
                 if not await originate_and_wait(ari, "perm", rid, attempts=1):
                     asyncio.create_task(push_screen("/xml/inbox"))
             perm_ctx.pop(rid, None)
             jobs[jid]["state"] = tv("state.working")
-        try:
-            forms = await oc.list_forms(sid)
-        except Exception as e:
-            log("form poll failed:", repr(e))
-            forms = []
+        forms = await tree_items(sid, oc.list_forms)
         sync_screen_forms(sid, forms, skip)
         batch = []
         for f in forms:
@@ -549,7 +561,7 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
             k = "f:" + f["id"]
             if tries.get(k, 0) >= 3:
                 try:
-                    await oc.cancel_form(sid, f["id"])
+                    await oc.cancel_form(f["_sid"], f["id"])
                     log("form cancelled after 3 unanswered calls:", f.get("title"))
                 except Exception as e:
                     log("form cancel failed:", repr(e))
@@ -559,7 +571,7 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
         if batch:
             key = "fm" + uuid.uuid4().hex[:8]
             for f in batch:
-                form_ctx[f["id"]] = {"sid": sid, "form": f}
+                form_ctx[f["id"]] = {"sid": f["_sid"], "form": f}
             batch_ctx[key] = [f["id"] for f in batch]
             jobs[jid]["state"] = tv("state.forms")
             log("form asked:", len(batch), [f.get("title") for f in batch])
@@ -579,25 +591,21 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
 
 async def leftover_ids(sid):
     """Разрешения и формы, уже висящие в сессии до запуска задачи: они не относятся к этому запросу."""
-    try:
-        perms = await oc.list_permissions(sid)
-        forms = await oc.list_forms(sid)
-    except Exception as e:
-        log("leftover check failed:", repr(e))
-        return frozenset()
-    return frozenset(x["id"] for x in list(perms) + list(forms))
+    perms = await tree_items(sid, oc.list_permissions)
+    forms = await tree_items(sid, oc.list_forms)
+    return frozenset(x["id"] for x in perms + forms)
 
 
 async def pending_for_job(sid, skip):
-    perms = [p for p in await oc.list_permissions(sid) if p["id"] not in skip]
-    forms = [f for f in await oc.list_forms(sid) if f["id"] not in skip]
+    perms = [p for p in await tree_items(sid, oc.list_permissions) if p["id"] not in skip]
+    forms = [f for f in await tree_items(sid, oc.list_forms) if f["id"] not in skip]
     return perms or forms
 
 
 async def stop_job(job):
     job["cancelled"] = True
     try:
-        await oc.interrupt(job["sid"])
+        await oc.interrupt_tree(job["sid"])
         log("job interrupted by caller:", job["project"], job["session"])
         return True
     except Exception as e:
@@ -726,27 +734,28 @@ async def push_screen(path, priority=1):
 
 def sync_screen_perms(sid, perms, pname, skip):
     live = {p["id"] for p in perms if p["id"] not in skip}
-    for rid in [r for r, c in screen_perms.items() if c["sid"] == sid and r not in live]:
+    for rid in [r for r, c in screen_perms.items() if c["root"] == sid and r not in live]:
         screen_perms.pop(rid, None)
     for p in perms:
         if p["id"] in skip:
             continue
         res = clean_for_speech("; ".join(p.get("resources", [])[:1]), 40)
-        screen_perms.setdefault(p["id"], {"sid": sid, "title": f"{pname}: {p.get('action', '')} {res}".strip()})
+        who = f"{pname} ({short(p['_sub'], 20)})" if p.get("_sub") else pname
+        screen_perms.setdefault(p["id"], {"sid": p.get("_sid", sid), "root": sid, "title": f"{who}: {p.get('action', '')} {res}".strip()})
 
 
 def sync_screen_forms(sid, forms, skip):
     live = {f["id"] for f in forms if f["id"] not in skip}
-    for fid in [x for x, c in screen_forms.items() if c["sid"] == sid and x not in live]:
+    for fid in [x for x, c in screen_forms.items() if c["root"] == sid and x not in live]:
         screen_forms.pop(fid, None)
     for f in forms:
         if f["id"] not in skip:
-            screen_forms.setdefault(f["id"], {"sid": sid, "form": f})
+            screen_forms.setdefault(f["id"], {"sid": f.get("_sid", sid), "root": sid, "form": f})
 
 
 def clear_screen(sid):
     for reg in (screen_perms, screen_forms):
-        for k in [k for k, c in reg.items() if c["sid"] == sid]:
+        for k in [k for k, c in reg.items() if c["root"] == sid]:
             reg.pop(k, None)
 
 
@@ -913,7 +922,8 @@ async def stay_on_line(ari, cid, project, session, text, cfg=None):
     await ari.play(cid, "ack_live")
     q = queues[cid]
     deadline = loop.time() + limit
-    next_tick = loop.time() + 8
+    interval = settings.get("working_interval")
+    next_tick = loop.time() + max(3, interval - 2)
     played = False
     try:
         while True:
@@ -924,7 +934,7 @@ async def stay_on_line(ari, cid, project, session, text, cfg=None):
                 break
             if now >= next_tick:
                 await ari.play(cid, "working")
-                next_tick = loop.time() + 10
+                next_tick = loop.time() + interval
                 continue
             gq = asyncio.ensure_future(q.get())
             gr = asyncio.ensure_future(live["reqs"].get())
@@ -954,7 +964,7 @@ async def stay_on_line(ari, cid, project, session, text, cfg=None):
                     done.set_result(False)
                 shift = loop.time() - t0
                 deadline += shift
-                next_tick = loop.time() + 10
+                next_tick = loop.time() + interval
         if live["fut"].done():
             name = live["fut"].result()
             played = True

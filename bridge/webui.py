@@ -305,7 +305,19 @@ async def put_pron(request):
 
 
 async def get_settings(request):
-    return web.json_response(settings.load())
+    s = settings.load()
+    for k in settings.SECRET_KEYS:
+        s.pop(k, None)
+    return web.json_response(s)
+
+
+async def post_restart(request):
+    """Останавливает процесс моста; в Docker (restart: unless-stopped) он сразу запускается заново."""
+    cb = request.app.get("status_cb")
+    if cb and (cb() or {}).get("calls"):
+        return web.json_response({"error": t("api.restart_busy")}, status=409)
+    asyncio.get_running_loop().call_later(1.0, os._exit, 0)
+    return web.json_response({"ok": True})
 
 
 async def put_settings(request):
@@ -598,6 +610,7 @@ def make_app(on_voice_change=None, status_cb=None, test_call=None, ari_reconnect
             web.get("/api/settings", get_settings),
             web.put("/api/settings", put_settings),
             web.post("/api/test-call", post_test_call),
+            web.post("/api/restart", post_restart),
             web.get("/api/agent-options", agent_options),
             web.put("/api/agent-settings", put_agent_settings),
             web.get("/login", login_page),

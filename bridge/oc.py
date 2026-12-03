@@ -105,8 +105,36 @@ async def list_projects(limit=9):
 
 async def list_sessions(directory, limit=9):
     q = urllib.parse.quote(directory)
-    r = await api("get", f"/api/session?limit={limit}&order=desc&directory={q}")
+    # parentID=null: только корневые сессии, без дочерних сессий сабагентов
+    r = await api("get", f"/api/session?limit={limit}&order=desc&parentID=null&directory={q}")
     return r.get("data", [])
+
+
+async def list_children(session_id):
+    r = await api("get", f"/api/session?parentID={session_id}&limit=50&order=desc")
+    return r.get("data", [])
+
+
+async def session_tree(session_id, depth=2, cap=20):
+    """Сессия и её сабагенты: [{"id", "title", "child"}]. Ошибка при чтении детей не мешает работать с корнем."""
+    tree = [{"id": session_id, "title": "", "child": False}]
+    level = [session_id]
+    for _ in range(depth):
+        nxt = []
+        for sid in level:
+            try:
+                kids = await list_children(sid)
+            except Exception:
+                kids = []
+            for k in kids:
+                if len(tree) >= cap:
+                    return tree
+                tree.append({"id": k["id"], "title": k.get("title") or "", "child": True})
+                nxt.append(k["id"])
+        level = nxt
+        if not level:
+            break
+    return tree
 
 
 async def send_prompt(session_id, text):
@@ -117,6 +145,17 @@ async def interrupt(session_id):
     return await api("post", f"/api/session/{session_id}/interrupt")
 
 
+async def interrupt_tree(session_id):
+    """Прерывает сессию и её сабагентов. Ошибку корня пробрасывает, ошибки детей пропускает."""
+    tree = await session_tree(session_id)
+    await interrupt(session_id)
+    for node in tree[1:]:
+        try:
+            await interrupt(node["id"])
+        except Exception:
+            pass
+
+
 async def session_usage(session_id):
     import usage
 
@@ -125,8 +164,19 @@ async def session_usage(session_id):
 
 
 async def safe_usage(session_id):
+    """Счётчики сессии вместе с сабагентами: стоимость родителя их не включает."""
+    import usage
+
     try:
-        return await session_usage(session_id)
+        total = None
+        for node in await session_tree(session_id):
+            u = await session_usage(node["id"])
+            if total is None:
+                total = u
+            else:
+                for k in ("cost",) + usage.FIELDS:
+                    total[k] = total.get(k, 0) + u.get(k, 0)
+        return total
     except Exception:
         return None
 

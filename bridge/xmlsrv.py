@@ -17,7 +17,6 @@ from i18n import tv
 _cb = {"status": None, "viewed": None, "inbox": None, "tasks": None, "find": None, "act": None, "form_step": None}
 _tokens = {}
 TOKEN_TTL = 3600
-QUICK_DIAL = ("200", "220", "230", "240", "500")
 
 
 def base():
@@ -114,7 +113,8 @@ async def services(request):
 async def quick(request):
     """Быстрый набор: пункты нажимают набор номера на самом телефоне (схема Dial:)."""
     labels = {e["code"]: e["label"] for e in pbook.entries(tv)}
-    items = "".join(menu_item(f"{c} {labels.get(c, '')}".strip(), f"Dial:{c}") for c in QUICK_DIAL)
+    codes = [c for c in settings.get("quick_dial").split(",") if c]
+    items = "".join(menu_item(f"{c} {labels.get(c, '')}".strip(), f"Dial:{c}") for c in codes)
     return menu_page(tv("scr.quick"), tv("xml.choose_item"), items)
 
 

@@ -9,8 +9,18 @@ from config import DATA_DIR
 from i18n import t as _t
 
 PATH = os.path.join(DATA_DIR, "agent_calls.json")
-TTL = 24 * 3600
-MAX_PENDING = 20
+
+
+def _max_pending():
+    import settings
+
+    return settings.get("agent_max_pending")
+
+
+def _ttl():
+    import settings
+
+    return settings.get("agent_ttl_hours") * 3600
 _lock = threading.Lock()
 
 # queued -> calling -> asked -> answered | delivered | voicemail -> (answered | delivered) | expired
@@ -43,7 +53,7 @@ def create(kind, text, options=None, project=None):
     with _lock:
         items = _load()
         pending = [i for i in items if i["status"] in ACTIVE or i["status"] == "voicemail"]
-        if len(pending) >= MAX_PENDING:
+        if len(pending) >= _max_pending():
             raise ValueError(_t("ac.many"))
         item = {
             "id": "ac" + uuid.uuid4().hex[:8],
@@ -97,10 +107,11 @@ def expire():
     """Старые необработанные записи помечаются истёкшими. Возвращает число изменённых."""
     n = 0
     now = time.time()
+    ttl = _ttl()
     with _lock:
         items = _load()
         for i in items:
-            if i["status"] in ACTIVE + ("voicemail",) and now - i["ts"] > TTL:
+            if i["status"] in ACTIVE + ("voicemail",) and now - i["ts"] > ttl:
                 i["status"] = "expired"
                 n += 1
         if n:

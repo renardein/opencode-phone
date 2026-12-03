@@ -196,6 +196,7 @@
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-contacts" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 17c.8-1.7 2.2-2.5 4-2.5s3.2.8 4 2.5"/></symbol>
+  <symbol id="i-device" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><line x1="7" y1="21" x2="17" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></symbol>
   <symbol id="i-activity" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></symbol>
   <symbol id="i-hash" viewBox="0 0 24 24"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
@@ -224,6 +225,7 @@
       <a href="#agent" data-tab="agent"><svg><use href="#i-sliders"/></svg><span>Агент и модель</span></a>
       <a href="#voice" data-tab="voice"><svg><use href="#i-mic"/></svg><span>Голос</span></a>
       <a href="#pron" data-tab="pron"><svg><use href="#i-book"/></svg><span>Произношение</span></a>
+      <a href="#phone" data-tab="phone"><svg><use href="#i-device"/></svg><span>Телефон</span></a>
       <a href="#integration" data-tab="integration"><svg><use href="#i-link"/></svg><span>Интеграции</span></a>
       <a href="#log" data-tab="log"><svg><use href="#i-terminal"/></svg><span>Журнал</span></a>
     </nav>
@@ -359,6 +361,15 @@
         <audio id="player" controls style="display:none"></audio>
         <div id="vmsg" class="msg" role="status"></div>
       </div>
+      <div class="panel" id="sf_stt">
+        <h3>Распознавание и имена проектов</h3>
+        <div class="fields">
+          <div class="field"><label for="s_whisper">Модель Whisper</label><select id="s_whisper" data-set="whisper_model"><option value="tiny">tiny</option><option value="base">base</option><option value="small">small</option><option value="medium">medium</option></select><span class="hint">Крупнее — точнее, но медленнее на процессоре. Применится после перезапуска моста; новая модель скачается при первом запуске.</span></div>
+          <div class="field full"><label for="s_alias">Как произносить проекты</label><textarea id="s_alias" rows="4" data-set="project_aliases" data-kind="aliases" placeholder="vtlite-reborn = ви ти лайт"></textarea><span class="hint">По строке на проект: «имя папки = как говорить». Это имя звучит в меню и показывается в панели и на телефоне.</span></div>
+        </div>
+        <div class="row"><button class="primary" data-save="sf_stt" data-msg="sttmsg">Сохранить</button></div>
+        <div id="sttmsg" class="msg" role="status"></div>
+      </div>
     </section>
 
     <!-- ПРОИЗНОШЕНИЕ -->
@@ -372,6 +383,46 @@
           <button class="primary" id="pronsave">Сохранить словарь</button>
         </div>
         <div id="pmsg" class="msg" role="status"></div>
+      </div>
+    </section>
+
+    <!-- ТЕЛЕФОН -->
+    <section id="tab-phone">
+      <h2>Телефон</h2>
+      <div class="panel" id="sf_net">
+        <h3>Сеть</h3>
+        <div class="fields">
+          <div class="field"><label for="s_phone_ip">IP телефона</label><input id="s_phone_ip" type="text" data-set="phone_ip"></div>
+          <div class="field"><label for="s_pc_ip">IP этой машины в сети телефона</label><input id="s_pc_ip" type="text" data-set="pc_ip"><span class="hint">Сюда телефон обращается за меню, телефонной книгой и экраном простоя.</span></div>
+          <div class="field"><label for="s_gw">Шлюз телефона (NAT)</label><input id="s_gw" type="text" data-set="phone_gateway" placeholder="пусто, если телефон в той же подсети"><span class="hint">Если телефон в другой подсети, сервер видит его запросы с адреса шлюза. Без него меню телефона получают HTTP 403.</span></div>
+          <div class="field"><label for="s_xml">Порт XML-сервера для телефона</label><input id="s_xml" type="number" min="1024" max="65535" data-set="xml_port"><span class="hint">Применится после перезапуска моста.</span></div>
+        </div>
+        <div class="row"><button class="primary" data-save="sf_net" data-msg="netmsg">Сохранить</button></div>
+        <div id="netmsg" class="msg" role="status"></div>
+      </div>
+      <div class="panel" id="sf_beh">
+        <h3>Поведение телефона</h3>
+        <div class="fields">
+          <div class="field full"><label class="switch"><span><strong>Автоответ</strong><span class="help" style="display:block">Телефон сам снимает трубку на звонки моста. Без него разные мелодии слышны, но звонок надо принимать вручную.</span></span><input type="checkbox" data-set="auto_answer"></label></div>
+          <div class="field full"><label class="switch"><span><strong>Лампочка сообщений</strong><span class="help" style="display:block">Горит, когда есть непрослушанные ответы или сообщения агента.</span></span><input type="checkbox" data-set="mwi"></label></div>
+          <div class="field full"><label class="switch"><span><strong>Отправка на экран</strong><span class="help" style="display:block">Ответы и вопросы, до которых не дозвонились, появляются на экране телефона.</span></span><input type="checkbox" data-set="screen_push"></label></div>
+          <div class="field full"><label for="s_ring">Шаблон мелодии (Alert-Info)</label><input id="s_ring" type="text" data-set="ring_alert_template"><span class="hint">{n} заменяется на 1 (ответ), 2 (вопрос агента) или 3 (разрешение, форма). Используется, если включена разная мелодия на вкладке «Звонки агента».</span></div>
+        </div>
+        <div class="row"><button class="primary" data-save="sf_beh" data-msg="behmsg">Сохранить</button></div>
+        <div id="behmsg" class="msg" role="status"></div>
+      </div>
+      <div class="panel" id="sf_quick">
+        <h3>Быстрый набор</h3>
+        <p class="help">Номера в меню «Быстрый набор» на телефоне (Службы → Быстрый набор), через запятую, до 10.</p>
+        <div class="fields"><div class="field full"><label for="s_quick">Номера</label><input id="s_quick" type="text" data-set="quick_dial"></div></div>
+        <div class="row"><button class="primary" data-save="sf_quick" data-msg="quickmsg">Сохранить</button></div>
+        <div id="quickmsg" class="msg" role="status"></div>
+      </div>
+      <div class="panel">
+        <h3>Перезапуск моста</h3>
+        <p class="help">Нужен для порта XML, модели распознавания и адреса панели. В Docker мост сразу запускается снова, панель вернётся примерно через минуту. Во время звонка перезапуск не выполняется.</p>
+        <div class="row"><button id="restartbtn">Перезапустить мост</button></div>
+        <div id="restartmsg" class="msg" role="status"></div>
       </div>
     </section>
 
@@ -489,6 +540,16 @@
         </div>
         <div class="msg" id="callsmsg" role="status"></div>
       </div>
+      <div class="panel" id="sf_agent">
+        <h3>Ограничения</h3>
+        <div class="fields">
+          <div class="field"><label for="s_maxp">Максимум неотвеченных вопросов агента</label><input id="s_maxp" type="number" min="1" max="200" data-set="agent_max_pending"></div>
+          <div class="field"><label for="s_ttl">Срок жизни вопроса, часов</label><input id="s_ttl" type="number" min="1" max="720" data-set="agent_ttl_hours"></div>
+          <div class="field"><label for="s_work">Интервал «работаю» во время ожидания, секунд</label><input id="s_work" type="number" min="5" max="60" data-set="working_interval"></div>
+        </div>
+        <div class="row"><button class="primary" data-save="sf_agent" data-msg="agentlimmsg">Сохранить</button></div>
+        <div id="agentlimmsg" class="msg" role="status"></div>
+      </div>
       <div class="panel">
         <h3>Вопросы и сообщения агента <span class="muted" id="vmcount"></span></h3>
         <div id="agentcalls" style="margin-top:6px">Загрузка...</div>
@@ -569,7 +630,7 @@ function toast(text) {
 function say(id, text, cls) { const e = $(id); e.textContent = text; e.className = "msg" + (cls ? " " + cls : ""); }
 
 /* ---------- вкладки ---------- */
-const TABS = ["overview", "phonebook", "bindings", "agent", "calls", "voice", "pron", "integration", "history", "log"];
+const TABS = ["overview", "phonebook", "bindings", "agent", "calls", "voice", "pron", "phone", "integration", "history", "log"];
 function showTab() {
   let t = location.hash.slice(1);
   if (!TABS.includes(t)) t = "overview";
@@ -582,6 +643,7 @@ function showTab() {
   if (t === "log") loadLog();
   if (t === "history") loadHistory();
   if (t === "calls") loadCalls();
+  if (["phone", "calls", "voice"].includes(t)) loadSetForms();
   if (t === "phonebook") loadPhonebook();
 }
 document.querySelectorAll("#nav a").forEach(a => a.addEventListener("click", () => { location.hash = a.dataset.tab; }));
@@ -733,6 +795,31 @@ async function loadStats() {
   } catch (e) { $("stats").textContent = e.message; }
 }
 $("statsbtn").addEventListener("click", loadStats);
+
+/* ---------- формы настроек ---------- */
+function fillSetForms(s) {
+  document.querySelectorAll("[data-set]").forEach(el => {
+    if (document.activeElement === el) return;
+    const v = s[el.dataset.set];
+    if (el.type === "checkbox") el.checked = !!v;
+    else if (el.dataset.kind === "aliases") el.value = Object.entries(v || {}).map(([a, b]) => `${a} = ${b}`).join("\n");
+    else el.value = v == null ? "" : v;
+  });
+}
+async function loadSetForms() {
+  try { fillSetForms(await j("/api/settings")); } catch (e) { /* покажется при сохранении */ }
+}
+document.querySelectorAll("[data-save]").forEach(btn => btn.addEventListener("click", async () => {
+  const body = {};
+  $(btn.dataset.save).querySelectorAll("[data-set]").forEach(el => { body[el.dataset.set] = el.type === "checkbox" ? el.checked : el.value; });
+  try { fillSetForms(await put("/api/settings", body)); say(btn.dataset.msg, T("Сохранено."), "ok"); }
+  catch (e) { say(btn.dataset.msg, e.message, "err"); }
+}));
+$("restartbtn").addEventListener("click", async () => {
+  if (!confirm(T("Перезапустить мост? Панель будет недоступна около минуты."))) return;
+  try { await j("/api/restart", { method: "POST" }); say("restartmsg", T("Мост перезапускается. Обновите страницу примерно через минуту."), "ok"); }
+  catch (e) { say("restartmsg", e.message, "err"); }
+});
 
 /* ---------- звонки агента ---------- */
 const CALL_STATUS = { queued: "в очереди", calling: "звоним", asked: "задан", answered: "отвечен", delivered: "доставлено", voicemail: "в голосовой почте", expired: "истёк" };
@@ -1065,6 +1152,7 @@ $("vlang").addEventListener("change", async () => {
 applyDom();
 showTab();
 loadStatus();
+loadSetForms();
 loadUsage();
 loadHistory();
 loadProjects().then(loadBindings).catch(e => say("msg", e.message, "err"));

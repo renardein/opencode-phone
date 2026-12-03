@@ -15,6 +15,7 @@ from config import (
     RESULT_OUTPUT,
     ROOT,
     VOICE_HINT,
+    WHISPER_MODEL,
     WORK_DIR,
 )
 
@@ -52,6 +53,12 @@ DEFAULTS = {
     "stay_on_line_sec": 30,
     "ring_by_type": False,
     "ring_alert_template": "Bellcore-dr{n}",
+    "quick_dial": "200,220,230,240,500",
+    "project_aliases": {},
+    "agent_max_pending": 20,
+    "agent_ttl_hours": 24,
+    "working_interval": 10,
+    "whisper_model": WHISPER_MODEL,
     "ntfy_url": "",
     "auto_answer": True,
     "tts_provider": "local",
@@ -62,7 +69,8 @@ DEFAULTS = {
     "yandex_emotion": "neutral",
     "yandex_speed": 1.0,
 }
-INT_RANGES = {"max_speech_chars": (100, 5000), "job_timeout": (60, 86400), "pickup_delay": (0, 10), "hear_tries": (1, 10), "stay_on_line_sec": (0, 600), "xml_port": (1024, 65535)}
+INT_RANGES = {"max_speech_chars": (100, 5000), "job_timeout": (60, 86400), "pickup_delay": (0, 10), "hear_tries": (1, 10), "stay_on_line_sec": (0, 600), "xml_port": (1024, 65535), "agent_max_pending": (1, 200), "agent_ttl_hours": (1, 720), "working_interval": (5, 60)}
+WHISPER_MODELS = ("tiny", "base", "small", "medium")
 BOOL_KEYS = ("mwi", "screen_push", "auto_answer", "dnd", "ring_by_type")
 PROVIDERS = ("local", "yandex")
 FLOAT_RANGES = {"yandex_speed": (0.1, 3.0)}
@@ -105,6 +113,10 @@ def load():
             continue
         elif k == "lang" and v not in ("ru", "en"):
             continue
+        elif k == "project_aliases" and not isinstance(v, dict):
+            continue
+        elif k == "whisper_model" and v not in WHISPER_MODELS:
+            continue
         elif k in ("tts_provider", "stt_provider") and v not in PROVIDERS:
             continue
         cur[k] = v
@@ -135,7 +147,47 @@ def output():
     return out
 
 
+def _aliases(v):
+    """Псевдонимы проектов: словарь или строки «папка = как произносить»."""
+    if isinstance(v, dict):
+        pairs = list(v.items())
+    else:
+        pairs = []
+        for line in str(v or "").splitlines():
+            if not line.strip():
+                continue
+            if "=" not in line:
+                raise ValueError(_t("val.aliases"))
+            a, b = line.split("=", 1)
+            pairs.append((a, b))
+    out = {}
+    for a, b in pairs:
+        a, b = str(a).strip(), str(b).strip()
+        if not a or not b or len(a) > 80 or len(b) > 80:
+            raise ValueError(_t("val.aliases"))
+        out[a] = b
+    if len(out) > 200:
+        raise ValueError(_t("val.aliases"))
+    return out
+
+
+def _quick_dial(v):
+    codes = [c for c in re.split(r"[\s,;]+", str(v or "").strip()) if c]
+    if not codes or len(codes) > 10 or any(not re.match(r"^\d{1,4}$", c) for c in codes):
+        raise ValueError(_t("val.quick"))
+    return ",".join(codes)
+
+
 def _validate(k, v):
+    if k == "project_aliases":
+        return _aliases(v)
+    if k == "quick_dial":
+        return _quick_dial(v)
+    if k == "whisper_model":
+        v = str(v).strip()
+        if v not in WHISPER_MODELS:
+            raise ValueError(_t("val.whisper"))
+        return v
     if k in BOOL_KEYS:
         return v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
     if k == "web_host":
@@ -151,7 +203,7 @@ def _validate(k, v):
     if k == "phone_gateway":
         v = str(v).strip()
         if v and not re.match(r"^(\d{1,3}\.){3}\d{1,3}$", v):
-            raise ValueError("phone_gateway: нужен IPv4-адрес шлюза или пусто")
+            raise ValueError(_t("val.gateway"))
         return v
     if k in ("phone_ip", "pc_ip"):
         v = str(v).strip()

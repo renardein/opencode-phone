@@ -27,7 +27,7 @@ def _get_whisper():
     if _whisper is None:
         from faster_whisper import WhisperModel
 
-        _whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", download_root=MODELS_DIR)
+        _whisper = WhisperModel(settings.get("whisper_model") or WHISPER_MODEL, device="cpu", compute_type="int8", download_root=MODELS_DIR)
     return _whisper
 
 
