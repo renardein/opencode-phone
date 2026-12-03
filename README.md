@@ -27,6 +27,7 @@ flowchart LR
 - [Running in Docker](#running-in-docker)
 - [Session numbers and the phone book](#session-numbers-and-the-phone-book)
 - [Phone features (Cisco 7911)](#phone-features-cisco-7911)
+- [Usage and cost](#usage-and-cost)
 - [Languages](#languages)
 - [Agent calls](#agent-calls)
 - [Security](#security)
@@ -40,6 +41,7 @@ flowchart LR
 - Voice confirmation of agent permissions (allow / reject / always).
 - Short numbers: **200** call the agent, **210** latest answers (the "Messages" button) and agent voicemail, **220** spoken status (tasks, unheard answers, voicemail), **230** do-not-disturb toggle, **240** stop a running task (asks to confirm), **0** operator (name the project and session by voice), **300-399** bound sessions, **500** agent voicemail.
 - On the phone screen: answer permissions, agent questions and simple forms, stop a task, an idle summary, quick dial (see "Phone features").
+- Token usage and cost of voice requests, per period and per project, in the panel.
 - Session numbers: give any session its own number 300–399 from the **Session codes** tab (one click, the number is assigned automatically), with its own mode, model and effort. The **Phone book** tab lists every number you can dial.
 - Agent questions by phone: opencode forms (several questions with options, multi-select, custom option, yes/no) and questions sent with `phone_call.py`. Options are chosen by digit or by voice, and any digit interrupts playback.
 - Staying on the line: after dictation the bridge stays on the line and reads the answer in the same call (it says "working" every 10 seconds); permissions and agent questions are asked there too. If the task takes longer than `stay_on_line_sec` (default 30, panel tab "Agent calls"; 0 means always call back) or you press `#`, the bridge says it will call back and calls later. If you hang up yourself, the answer also arrives as a call.
@@ -180,6 +182,13 @@ These use the phone's own screen and call signalling. They are tested with stubs
 - **Keys while an answer plays.** `1` repeats it, `5` speaks the status, any other digit skips.
 - **Audio quality.** The **Overview** tab shows packets, losses and jitter of the last call, read from the phone's web page (`/api/phone-stats`; needs `webAccess` 0 in the phone config).
 - **Do not disturb on the phone itself cannot be detected.** We tested it: with DND on, the Cisco 7911 does not refuse the call but rings silently, and Asterisk ends the attempt after the originate timeout with cause 0 ("Unknown"), the same as an unanswered call. Synchronising the DND key would need a patched `chan_sip`, not the stock PJSIP used here. Only a real refusal (busy or rejected, causes 17 and 21) is shown as `phone_refused` in `/api/status`. Use number 230 or the panel switch for the bridge's own do-not-disturb.
+
+## Usage and cost
+
+- Every voice request stores its token usage and cost in the history. The bridge reads the session counters (`cost` and `tokens`) before and after the request; the difference is the cost of that request.
+- The **Overview** tab shows totals for 24 hours, 7 days, 30 days and all time, a breakdown by project, and the usage of all opencode (the app included) for 30 days with the top models. Each answer in the **History** tab shows its own usage. The same data is at `GET /api/usage`.
+- Tokens are input + output + reasoning. Cache tokens are stored with the request but are not in the headline numbers, because they are counted in hundreds of millions.
+- Limits: requests made before this feature have no usage; if the same session is used in the app at the same time, the number also includes that work; a model without a price shows `$0`; the usage of all opencode comes from an experimental opencode endpoint and may be missing (the panel then shows "No data").
 
 ## Languages
 

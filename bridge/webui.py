@@ -21,6 +21,7 @@ import pron
 import settings
 import sysutil
 import translit
+import usage
 import voice
 from i18n import CTX, agent_hint, lang as ui_lang, t, tv, voice_lang
 from config import AUDIO_DIR_WIN, LOG_FILE, ROOT
@@ -62,6 +63,22 @@ async def phone_stats(request):
     except Exception as e:
         return web.json_response({"ok": False, "error": t("api.stats_off", err=str(e)[:120])})
     return web.json_response({"ok": True, "stats": data})
+
+
+async def get_usage(request):
+    now = time.time()
+    entries = history.all_entries()
+    periods = {"day": now - 86400, "week": now - 7 * 86400, "month": now - 30 * 86400, "all": 0}
+    out = {
+        "voice": {k: usage.summarize(entries, since) for k, since in periods.items()},
+        "projects": usage.by_project(entries, now - 30 * 86400),
+        "opencode": None,
+    }
+    try:
+        out["opencode"] = await oc.global_stats(30)
+    except Exception:
+        pass
+    return web.json_response(out)
 
 
 async def get_bindings(request):
@@ -595,6 +612,7 @@ def make_app(on_voice_change=None, status_cb=None, test_call=None, ari_reconnect
             web.get("/api/bindings", get_bindings),
             web.get("/api/phonebook", phonebook),
             web.get("/api/phone-stats", phone_stats),
+            web.get("/api/usage", get_usage),
             web.post("/api/agent/call", agent_create),
             web.get("/api/agent/call/{id}", agent_get),
             web.get("/api/agent/calls", agent_list),

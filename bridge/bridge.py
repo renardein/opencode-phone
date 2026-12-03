@@ -41,6 +41,7 @@ import mwi
 import oc
 import settings
 import speech
+import usage
 import webui
 import xmlsrv
 from i18n import agent_hint, plural, tv, voice_lang
@@ -633,7 +634,7 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
     pname = project_name(project["canonical"])
     title = short(session["title"]) if session else tv("job.voice_title", text=short(text, 35))
     jobs[jid] = {"project": pname, "session": title, "prompt": short(text, 80), "state": tv("state.sending"), "since": time.time()}
-    answer, ok, sid = "", True, None
+    answer, ok, sid, used = "", True, None, None
     stop = asyncio.Event()
     watcher = None
     try:
@@ -649,6 +650,7 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
                 log("apply settings failed (continuing with session defaults):", repr(e))
         log("prompt ->", pname, sid, repr(text))
         skip = await leftover_ids(sid)
+        usage_before = await oc.safe_usage(sid)
         await oc.send_prompt(sid, agent_hint() + text)
         jobs[jid]["state"] = tv("state.working")
         watcher = asyncio.create_task(permission_watcher(ari, sid, pname, title, stop, jid, live, skip))
@@ -661,6 +663,7 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
         if jobs[jid].get("cancelled"):
             log("job stopped by caller:", pname, sid)
             return
+        used = usage.delta(usage_before, await oc.safe_usage(sid))
         answer = await oc.last_assistant_text(sid) if done else tv("job.timeout")
         log("answer:", repr(answer[:200]))
         jobs[jid]["state"] = tv("state.speaking")
@@ -689,6 +692,7 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
             "answer": answer,
             "audio": name,
             "ok": ok,
+            "usage": used,
         }
     )
     if live and not live["abandoned"] and not live["fut"].done():

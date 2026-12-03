@@ -40,6 +40,11 @@ def add(entry):
     return entry
 
 
+def all_entries():
+    with _lock:
+        return _read_all()
+
+
 def items(limit=50):
     with _lock:
         data = _read_all()

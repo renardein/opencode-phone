@@ -262,6 +262,19 @@
       </div>
 
       <div class="panel">
+        <h3>Расход и стоимость</h3>
+        <p class="help">Токены и стоимость голосовых запросов: разница счётчиков сессии до и после запроса. Токены кэша в сумму не входят. Если ту же сессию одновременно используют в приложении, число включает и её расход.</p>
+        <table>
+          <thead><tr><th>Период</th><th>Запросов</th><th>Токенов</th><th>Стоимость</th></tr></thead>
+          <tbody id="usagerows"><tr><td colspan="4" class="muted">Загрузка...</td></tr></tbody>
+        </table>
+        <h3 style="margin-top:20px">По проектам (30 дней)</h3>
+        <table><tbody id="usageproj"></tbody></table>
+        <h3 style="margin-top:20px">Всё использование opencode (30 дней)</h3>
+        <div id="usageoc" class="muted">Загрузка...</div>
+      </div>
+
+      <div class="panel">
         <h3>Качество звука последнего звонка</h3>
         <p class="help">Данные берутся с веб-страницы телефона. Нужен включённый веб-доступ телефона.</p>
         <div id="stats" class="muted">Нажмите «Обновить».</div>
@@ -645,7 +658,7 @@ function histHtml(items, compact) {
     const player = compact ? "" : file ? `<audio controls preload="none" src="/audio/${esc(file)}"></audio>` : '<div class="muted">' + T("аудио удалено") + '</div>';
     return `<div class="hist">
       <div><b>${esc(x.project)}</b> / ${esc(x.session)} <span class="muted">${when}${x.ok ? "" : T(" — ошибка")}</span></div>
-      <div class="muted">${T("Запрос: ")}${esc(x.prompt)}</div>
+      <div class="muted">${T("Запрос: ")}${esc(x.prompt)}</div>${x.usage ? `<div class="muted">${T("Расход: ")}${fmtTok(usedTok(x.usage))} ${T("токенов")} · ${fmtCost(x.usage.cost)}</div>` : ""}
       <div>${esc((x.answer || "").slice(0, 700))}</div>${player}</div>`;
   }).join("") : '<span class="muted">' + T("Ничего не найдено.") + '</span>';
 }
@@ -679,6 +692,30 @@ async function loadPhonebook() {
   catch (e) { $("pbrows").innerHTML = `<tr><td colspan="4" class="muted">${esc(e.message)}</td></tr>`; }
 }
 $("pbsearch").addEventListener("input", renderPhonebook);
+
+/* ---------- расход ---------- */
+const fmtTok = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(Math.round(n));
+const fmtCost = (c) => c >= 1 / 100 ? "$" + c.toFixed(2) : c > 0 ? "$" + c.toFixed(4) : "$0";
+const usedTok = (u) => (u.input || 0) + (u.output || 0) + (u.reasoning || 0);
+async function loadUsage() {
+  try {
+    const r = await j("/api/usage");
+    const per = [["day", "24 часа"], ["week", "7 дней"], ["month", "30 дней"], ["all", "Всё время"]];
+    $("usagerows").innerHTML = per.map(([k, l]) => {
+      const u = r.voice[k];
+      return `<tr><td>${esc(T(l))}</td><td>${u.requests}</td><td>${fmtTok(u.tokens)}</td><td class="code">${fmtCost(u.cost)}</td></tr>`;
+    }).join("");
+    $("usageproj").innerHTML = r.projects.length
+      ? r.projects.map(p => `<tr><td>${esc(p.project)}</td><td class="muted">${p.requests} ${esc(T("запросов"))} · ${fmtTok(p.tokens)}</td><td class="code">${fmtCost(p.cost)}</td></tr>`).join("")
+      : `<tr><td class="muted">${esc(T("Нет данных"))}</td></tr>`;
+    const o = r.opencode;
+    $("usageoc").innerHTML = o
+      ? `<div>${o.sessions} ${esc(T("сессий"))} · ${o.prompts} ${esc(T("запросов"))} · ${fmtTok(o.tokens)} ${esc(T("токенов"))} · <b>${fmtCost(o.cost)}</b></div>` +
+        "<table><tbody>" + o.models.map(m => `<tr><td>${esc(m.model)}</td><td class="muted">${m.steps} ${esc(T("шагов"))} · ${fmtTok(m.tokens)}</td><td class="code">${fmtCost(m.cost)}</td></tr>`).join("") + "</tbody></table>"
+      : esc(T("Нет данных"));
+  } catch (e) { $("usagerows").innerHTML = `<tr><td colspan="4" class="muted">${esc(e.message)}</td></tr>`; }
+}
+setInterval(loadUsage, 60000);
 
 /* ---------- качество звука ---------- */
 const STAT_LABELS = [
@@ -1028,6 +1065,7 @@ $("vlang").addEventListener("change", async () => {
 applyDom();
 showTab();
 loadStatus();
+loadUsage();
 loadHistory();
 loadProjects().then(loadBindings).catch(e => say("msg", e.message, "err"));
 loadAgentOptions().catch(e => say("amsg", e.message, "err"));

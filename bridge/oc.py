@@ -117,6 +117,51 @@ async def interrupt(session_id):
     return await api("post", f"/api/session/{session_id}/interrupt")
 
 
+async def session_usage(session_id):
+    import usage
+
+    r = await api("get", f"/api/session/{session_id}")
+    return usage.from_session(r.get("data", {}))
+
+
+async def safe_usage(session_id):
+    try:
+        return await session_usage(session_id)
+    except Exception:
+        return None
+
+
+async def global_stats(days=30):
+    """Сводка opencode за период (экспериментальный endpoint): сессии, токены, стоимость, модели."""
+    import time
+
+    to = int(time.time() * 1000)
+    frm = to - days * 86400 * 1000
+    r = await api("get", f"/api/experimental/session/stats?from={frm}&to={to}&tools=none")
+    d = r.get("data", {})
+    t = d.get("tokens") or {}
+    models = {}
+    for m in d.get("models") or []:
+        ref = m.get("model") or {}
+        key = f"{ref.get('providerID', '')}/{ref.get('id', '')}".strip("/")
+        row = models.setdefault(key, {"model": key, "steps": 0, "cost": 0.0, "tokens": 0})
+        mt = m.get("tokens") or {}
+        row["steps"] += m.get("steps") or 0
+        row["cost"] += m.get("cost") or 0
+        row["tokens"] += (mt.get("input") or 0) + (mt.get("output") or 0) + (mt.get("reasoning") or 0)
+    rows = sorted(models.values(), key=lambda r: r["cost"], reverse=True)[:6]
+    for row in rows:
+        row["cost"] = round(row["cost"], 4)
+    return {
+        "days": days,
+        "sessions": d.get("sessions") or 0,
+        "prompts": d.get("prompts") or 0,
+        "cost": round(d.get("cost") or 0, 4),
+        "tokens": int((t.get("input") or 0) + (t.get("output") or 0) + (t.get("reasoning") or 0)),
+        "models": rows,
+    }
+
+
 async def list_agents():
     r = await api("get", "/api/agent")
     skip = {"compaction", "title", "summary"}
