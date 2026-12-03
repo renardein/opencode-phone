@@ -113,6 +113,10 @@ async def send_prompt(session_id, text):
     return await api("post", f"/api/session/{session_id}/prompt", {"text": text})
 
 
+async def interrupt(session_id):
+    return await api("post", f"/api/session/{session_id}/interrupt")
+
+
 async def list_agents():
     r = await api("get", "/api/agent")
     skip = {"compaction", "title", "summary"}

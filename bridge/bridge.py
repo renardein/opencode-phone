@@ -530,6 +530,35 @@ async def pending_for_job(sid, skip):
     return perms or forms
 
 
+async def handle_cancel(ari, cid):
+    running = [j for j in jobs.values() if j.get("sid") and not j.get("cancelled")]
+    if not running:
+        await ari.play(cid, await say(ari, cid, tv("cancel.none")))
+        return
+    job = running[0]
+    if len(running) > 1:
+        listing = " ".join(f"{i}. {j['project']}, {j['session']}." for i, j in enumerate(running, 1))
+        d = await choose(ari, cid, tv("cancel.pick") + listing, {str(i) for i in range(1, len(running) + 1)})
+        if d is None:
+            await ari.play(cid, await say(ari, cid, tv("cancel.kept")))
+            return
+        job = running[int(d) - 1]
+    d = await choose(ari, cid, tv("cancel.confirm", project=job["project"], session=job["session"]), {"1", "2"})
+    if d != "1":
+        await ari.play(cid, await say(ari, cid, tv("cancel.kept")))
+        return
+    job["cancelled"] = True
+    try:
+        await oc.interrupt(job["sid"])
+        log("job interrupted by caller:", job["project"], job["session"])
+        msg = tv("cancel.done")
+    except Exception as e:
+        job.pop("cancelled", None)
+        log("interrupt failed:", repr(e))
+        msg = tv("cancel.fail")
+    await ari.play(cid, await say(ari, cid, msg))
+
+
 async def run_job(ari, project, session, text, cfg=None, live=None):
     jid = uuid.uuid4().hex[:8]
     pname = project_name(project["canonical"])
@@ -540,6 +569,7 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
     watcher = None
     try:
         sid = session["id"] if session else await oc.create_session(title, project["canonical"])
+        jobs[jid]["sid"] = sid
         save_state({"project": project, "session": {"id": sid, "title": title}})
         eff = agentcfg.effective(cfg)
         if any(eff.values()):
@@ -559,6 +589,9 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
             if not done or not await pending_for_job(sid, skip):
                 break
             await asyncio.sleep(3)
+        if jobs[jid].get("cancelled"):
+            log("job stopped by caller:", pname, sid)
+            return
         answer = await oc.last_assistant_text(sid) if done else tv("job.timeout")
         log("answer:", repr(answer[:200]))
         jobs[jid]["state"] = tv("state.speaking")
@@ -1219,6 +1252,8 @@ async def on_start(ari, ev):
                 await ari.play(cid, "novm")
         elif args and args[0] == "operator":
             await handle_operator(ari, cid)
+        elif args and args[0] == "cancel":
+            await handle_cancel(ari, cid)
         elif args and args[0] == "status":
             await handle_status(ari, cid)
         elif args and args[0] == "dnd":

@@ -16,7 +16,7 @@ Cisco 7911 --SIP--> Asterisk (WSL) --ARI--> bridge (Python)
 - Voice menu: choose a project and session with digits, dictate a request, long dictation with confirmation (`*`).
 - Agent answers by a call to the phone (auto-answer), to the PC speakers, or both. After an answer you can dictate a follow-up.
 - Voice confirmation of agent permissions (allow / reject / always).
-- Short numbers: **200** call the agent, **210** latest answers (the "Messages" button) and agent voicemail, **220** spoken status (tasks, unheard answers, voicemail), **230** do-not-disturb toggle, **0** operator (name the project and session by voice), **300-399** bound sessions, **500** agent voicemail.
+- Short numbers: **200** call the agent, **210** latest answers (the "Messages" button) and agent voicemail, **220** spoken status (tasks, unheard answers, voicemail), **230** do-not-disturb toggle, **240** stop a running task (asks to confirm), **0** operator (name the project and session by voice), **300-399** bound sessions, **500** agent voicemail.
 - Session numbers: give any session its own number 300–399 from the **Session codes** tab (one click, the number is assigned automatically), with its own mode, model and effort. The **Phone book** tab lists every number you can dial.
 - Agent questions by phone: opencode forms (several questions with options, multi-select, custom option, yes/no) and questions sent with `phone_call.py`. Options are chosen by digit or by voice, and any digit interrupts playback.
 - Staying on the line: after dictation the bridge stays on the line and reads the answer in the same call (it says "working" every 10 seconds); permissions and agent questions are asked there too. If the task takes longer than `stay_on_line_sec` (default 30, panel tab "Agent calls"; 0 means always call back) or you press `#`, the bridge says it will call back and calls later. If you hang up yourself, the answer also arrives as a call.
@@ -126,7 +126,7 @@ docker compose logs -f bridge
 
 - **Session codes** tab: in "Add a number", pick a project and press **Get a number** next to a session (or next to "New session on every call"). The number (300–399) is assigned automatically; you do not type a code. **Remove number** frees it.
 - **My numbers** lists every assigned number with its session, project and settings. **Edit** sets the mode, model and effort for calls to that number; an empty value means default.
-- **Phone book** tab lists every number you can dial from phone 1001: the service numbers (200, 210, 220, 230, 0, 500), the session numbers and the phone line. Search works by number and name. The same list is available at `GET /api/phonebook` (requires the panel password).
+- **Phone book** tab lists every number you can dial from phone 1001: the service numbers (200, 210, 220, 230, 240, 0, 500), the session numbers and the phone line. Search works by number and name. The same list is available at `GET /api/phonebook` (requires the panel password).
 - **On the phone:** press **Contacts** (Directories) on the Cisco 7911 to see the same list: service numbers and session numbers, without the phone line 1001. The phone fetches it on each press, so no reboot is needed. The list is also in the phone's Services menu as "Phone book"; it is not pushed to the screen.
 
 ## Languages

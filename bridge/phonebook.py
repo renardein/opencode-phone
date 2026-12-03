@@ -2,7 +2,7 @@
 import bindings
 import settings
 
-SERVICE = ("200", "210", "220", "230", "0", "500")
+SERVICE = ("200", "210", "220", "230", "240", "0", "500")
 
 
 def entries(tr):
