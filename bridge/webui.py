@@ -16,6 +16,7 @@ import agentcfg
 import bindings
 import history
 import oc
+import names
 import phonebook as pbook
 import pron
 import settings
@@ -41,7 +42,7 @@ async def i18n_js(request):
 async def projects(request):
     items = await oc.list_projects(30)
     return web.json_response(
-        [{"dir": p["canonical"], "name": os.path.basename(p["canonical"].rstrip("\\/")) or p["canonical"]} for p in items]
+        [{"dir": p["canonical"], "name": names.project_name(p["canonical"])} for p in items]
     )
 
 
@@ -261,6 +262,7 @@ async def get_status(request):
 async def get_history(request):
     items = history.items(50)
     for it in items:
+        it["project"] = names.project_name(it.get("project") or it.get("dir") or "")
         base = it.get("audio", "")
         it["hifi"] = os.path.exists(os.path.join(AUDIO_DIR_WIN, base + ".hifi.wav"))
         it["phone"] = os.path.exists(os.path.join(AUDIO_DIR_WIN, base + ".wav"))
@@ -570,7 +572,11 @@ async def agent_get(request):
 async def agent_list(request):
     import agentcalls
 
-    return web.json_response({"items": agentcalls.recent(30), "voicemail": agentcalls.voicemail_count()})
+    items = agentcalls.recent(30)
+    for it in items:
+        if it.get("project"):
+            it["project"] = names.project_name(it["project"])
+    return web.json_response({"items": items, "voicemail": agentcalls.voicemail_count()})
 
 
 def make_app(on_voice_change=None, status_cb=None, test_call=None, ari_reconnect=None, agent_enqueue=None):

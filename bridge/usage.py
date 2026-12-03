@@ -1,4 +1,5 @@
 """Расход токенов и стоимость голосовых запросов: разница счётчиков сессии opencode до и после запроса."""
+from names import project_name
 
 FIELDS = ("input", "output", "reasoning", "cache_read", "cache_write")
 
@@ -55,7 +56,8 @@ def by_project(entries, since=0, limit=5):
         u = e.get("usage")
         if not u or e.get("ts", 0) < since:
             continue
-        p = acc.setdefault(e.get("project") or "?", {"project": e.get("project") or "?", "requests": 0, "cost": 0.0, "tokens": 0})
+        name = project_name(e.get("project") or e.get("dir") or "") or "?"
+        p = acc.setdefault(name, {"project": name, "requests": 0, "cost": 0.0, "tokens": 0})
         p["requests"] += 1
         p["cost"] += u.get("cost", 0)
         p["tokens"] += tokens(u)

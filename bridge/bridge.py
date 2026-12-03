@@ -46,6 +46,7 @@ import webui
 import xmlsrv
 from i18n import agent_hint, plural, tv, voice_lang
 from config import AUDIO_DIR_WIN, AUDIO_DIR_WSL, DATA_DIR, PROJECT_ALIASES
+from names import project_name
 
 STATE = os.path.join(DATA_DIR, "state.json")
 STARTED = time.time()
@@ -105,9 +106,6 @@ def save_state(s):
         json.dump(s, f, ensure_ascii=False)
 
 
-def project_name(canonical):
-    base = os.path.basename(canonical.rstrip("\\/")) or canonical
-    return PROJECT_ALIASES.get(base, base)
 
 
 def short(text, n=45):
@@ -1265,7 +1263,7 @@ async def handle_form(ari, cid, key):
 
 async def _ask_agent_question(ari, cid, item):
     """Задаёт вопрос агента: варианты цифрой или голосом, либо свободный ответ голосом. Возвращает текст ответа или None."""
-    label = tv("agent.label_project", project=item["project"]) if item.get("project") else tv("agent.label")
+    label = tv("agent.label_project", project=project_name(item["project"])) if item.get("project") else tv("agent.label")
     text = clean_for_speech(item["text"], 600) or tv("agent.no_text")
     if item["options"]:
         field = {

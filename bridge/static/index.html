@@ -789,7 +789,7 @@ function nextFreeCode(b) { for (let c = 300; c < 400; c++) if (!b[c]) return Str
 function settingsText(v) { return [v.agent, v.model, v.variant].filter(Boolean).join(" · ") || T("По умолчанию"); }
 async function loadProjects() {
   const ps = await j("/api/projects");
-  $("project").innerHTML = ps.map(p => `<option value="${esc(p.dir)}">${esc(p.name)} — ${esc(p.dir)}</option>`).join("");
+  $("project").innerHTML = ps.map(p => `<option value="${esc(p.dir)}">${esc(p.name)}</option>`).join("");
   await renderSessions();
 }
 async function loadBindings() {
@@ -798,7 +798,7 @@ async function loadBindings() {
   $("rows").innerHTML = codes.map(c => {
     const v = BINDINGS[c];
     const session = v.session_id ? v.title : T("Новая сессия при каждом звонке");
-    return `<tr><td class="code">${c}</td><td>${esc(session)}</td><td>${esc(v.name)}<div class="muted">${esc(v.dir)}</div></td>` +
+    return `<tr><td class="code">${c}</td><td>${esc(session)}</td><td>${esc(v.name)}</td>` +
       `<td class="muted">${esc(settingsText(v))}</td>` +
       `<td class="actions"><button data-edit="${c}">${T("Изменить")}</button> <button data-remove="${c}">${T("Убрать номер")}</button></td></tr>`;
   }).join("");

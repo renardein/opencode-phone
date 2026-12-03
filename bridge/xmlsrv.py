@@ -8,6 +8,7 @@ from aiohttp import BasicAuth, ClientSession, ClientTimeout, web
 
 import bindings
 import history
+import names
 import phonebook as pbook
 import settings
 from i18n import tv
@@ -167,7 +168,7 @@ async def answers(request):
     if not items:
         return text_page(tv("xml.answers"), tv("xml.no_answers"))
     menu = "".join(
-        f"<MenuItem><Name>{'* ' if e.get('heard') is False else ''}{escape(clip(e.get('project', '') + ': ' + e.get('prompt', ''), 58))}</Name>"
+        f"<MenuItem><Name>{'* ' if e.get('heard') is False else ''}{escape(clip(names.project_name(e.get('project', '')) + ': ' + e.get('prompt', ''), 58))}</Name>"
         f"<URL>{b}/xml/answer?id={e.get('id', '')}</URL></MenuItem>"
         for e in items
     )
@@ -182,7 +183,7 @@ async def answer(request):
     if cb and e.get("heard") is False:
         await cb(e["id"])
     text = f"{tv('xml.request')}{clip(e.get('prompt'), 200)}\n\n{e.get('answer') or tv('xml.no_text')}"
-    return text_page(f"{e.get('project', '')} / {e.get('session', '')}", text)
+    return text_page(f"{names.project_name(e.get('project', ''))} / {e.get('session', '')}", text)
 
 
 async def inbox(request):
