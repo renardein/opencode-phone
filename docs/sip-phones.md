@@ -46,16 +46,18 @@ The menu names differ between vendors. The settings below are the same on most p
    - Display name: `opencode` (optional).
 2. **Codecs:** enable G.711 µ-law (PCMU) first and G.711 A-law (PCMA) second. Disable the other codecs, or leave them after the G.711 ones.
 3. **DTMF:** RFC 2833 or RFC 4733. Do not choose "SIP INFO" or "in-band" only.
-4. **Dial plan (digit timing):**
-   - Set the inter-digit timeout to about 2 seconds, so that `0` and `500` are sent without pressing `#`.
-   - Numbers starting with `2` or `3` (200, 210, 220, 230, 240, 3xx) are complete as soon as they are typed. If the phone has a dial-plan rule, use `2xx|3xx|0|500` with an immediate send.
+4. **Dialing:**
+   - The bridge ships no dial template (`config/dialplan.xml` is empty), so the phone's own defaults apply. Press `#` after a number to dial it at once (the `#` itself is not sent).
+   - Without `#`, the phone sends the number after its inter-digit pause (about 10 seconds by default on the Cisco 7911).
+   - Do not add a catch-all dial rule: a single digit is then sent alone, and the rest of the number is lost.
+
 5. **Auto-answer (optional):** enable it for the line if the phone calls the bridge's answer-after header.
 6. **Voicemail lamp (optional):** enable message waiting for the line, pointing at the same server.
 
 ## 4. Check it works
 
 1. The phone shows the line as registered. On the server, the panel's overview tab shows **Phone 1001** as available (for the 1001 line).
-2. Dial `200`. You should hear the greeting and the menu.
+2. Dial `200` and press `#`. You should hear the greeting and the menu.
 3. Dial `220`. You should hear the spoken status.
 4. If you have voicemail, dial `500`.
 
@@ -66,7 +68,7 @@ From the server you can also run `docker compose exec asterisk asterisk -rx 'pjs
 - **The phone does not register.** Check that UDP port 5060 is open between the phone and the server, that the user is `1001`, and that the password matches `config/pjsip.conf`. Check `asterisk -rx 'pjsip show endpoint 1001'` on the server.
 - **The call connects but there is no sound.** The audio (RTP) UDP ports used by Asterisk must be open in both directions. Behind NAT, the `rtp_symmetric` and `force_rport` settings are required.
 - **Digits do not work.** The phone must send DTMF as RFC 4733 (or RFC 2833). In-band and SIP INFO DTMF are not read by the bridge.
-- **`0` or `500` is not dialled.** Lower the inter-digit timeout or press `#` after the number.
+- **A number is not dialled, or only its first digits are dialled.** Press `#` after the number. Without `#`, the phone sends what it has after its pause.
 - **The lamp does not light.** Check that the phone supports MWI. Voicemail still works with `500`.
 
 ## 6. What is not supported on other phones
