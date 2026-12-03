@@ -217,6 +217,7 @@ M = {
     "val.whisper": ("Модель Whisper: tiny, base, small или medium", "Whisper model: tiny, base, small or medium"),
     "val.gateway": ("phone_gateway: нужен IPv4-адрес шлюза или пусто", "phone_gateway: an IPv4 gateway address or empty"),
     "api.restart_busy": ("Идёт звонок, перезапуск отменён. Повторите после звонка.", "A call is in progress, restart cancelled. Try again after the call."),
+    "unk.number": ("Номера {n} нет. Наберите 200 для вызова агента или 0 для оператора.", "There is no number {n}. Dial 200 to call the agent or 0 for the operator."),
     "pb.title": ("Телефонная книга", "Phone book"),
     "pb.240.name": ("Отмена задачи", "Stop a task"),
     "pb.240.detail": ("Остановить текущую задачу агента, с подтверждением", "Stop the agent's current task, with confirmation"),

@@ -1387,6 +1387,15 @@ def _match_name(heard, names):
     return scored[0][1] if scored and scored[0][0] > 0 else None
 
 
+async def handle_unknown(ari, cid, digits):
+    """Набран номер, которого нет в диалплане: говорим об этом и вешаем трубку."""
+    n = re.sub(r"\D", "", str(digits or ""))[:6]
+    if not n:
+        return
+    log("unknown number dialed:", n)
+    await ari.play(cid, await say(ari, cid, tv("unk.number", n=" ".join(n))))
+
+
 async def handle_status(ari, cid):
     running = len(jobs)
     unheard = history.unheard_count()
@@ -1489,6 +1498,8 @@ async def on_start(ari, ev):
                 await ari.play(cid, "novm")
         elif args and args[0] == "operator":
             await handle_operator(ari, cid)
+        elif args and args[0] == "unknown":
+            await handle_unknown(ari, cid, args[1] if len(args) > 1 else "")
         elif args and args[0] == "cancel":
             await handle_cancel(ari, cid)
         elif args and args[0] == "status":

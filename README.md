@@ -42,6 +42,7 @@ flowchart LR
 - Agent answers by a call to the phone (auto-answer), to the PC speakers, or both. After an answer you can dictate a follow-up.
 - Voice confirmation of agent permissions (allow / reject / always).
 - Short numbers: **200** call the agent, **210** latest answers (the "Messages" button) and agent voicemail, **220** spoken status (tasks, unheard answers, voicemail), **230** do-not-disturb toggle, **240** stop a running task (asks to confirm), **0** operator (name the project and session by voice), **300-399** bound sessions, **500** agent voicemail.
+- A number that does not exist is announced ("There is no number 7...") with the numbers to dial instead, and the call ends. The phone's dial template no longer turns unknown digits into 200 after a timeout.
 - On the phone screen: answer permissions, agent questions and simple forms, stop a task, an idle summary, quick dial (see "Phone features").
 - Token usage and cost of voice requests, per period and per project, in the panel.
 - Almost every setting is in the panel: phone network and gateway, auto-answer, message lamp, screen push, ring template, quick dial numbers, agent question limits, the "working" interval, the Whisper model and how project names are spoken; a restart button applies the settings that need it.
