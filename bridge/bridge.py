@@ -57,6 +57,10 @@ perm_ctx = {}
 form_ctx = {}
 batch_ctx = {}
 pending = {}
+origin_ch = {}
+screen_perms = {}
+screen_forms = {}
+screen_done = set()
 jobs = {}
 tts_lock = asyncio.Lock()
 pc_lock = asyncio.Lock()
@@ -140,7 +144,12 @@ class Ari:
             return await r.read()
 
     async def start_play(self, cid, name):
-        pb = await self.post(f"/channels/{cid}/play", media=f"sound:{AUDIO_DIR_WSL}/{static_audio(name)}")
+        try:
+            pb = await self.post(f"/channels/{cid}/play", media=f"sound:{AUDIO_DIR_WSL}/{static_audio(name)}")
+        except RuntimeError as e:
+            if " 404" in str(e):
+                raise Hangup()  # абонент уже положил трубку
+            raise
         fut = asyncio.get_running_loop().create_future()
         playbacks[pb["id"]] = fut
         return pb["id"], fut
@@ -160,7 +169,7 @@ class Ari:
 
 
 async def play_barge(ari, cid, name):
-    """Проигрывает запись; любая нажатая цифра прерывает её. Возвращает True, если прервали."""
+    """Проигрывает запись; любая нажатая цифра прерывает её. Возвращает нажатую цифру или None."""
     q = queues.get(cid)
     while q is not None and not q.empty():
         q.get_nowait()
@@ -170,18 +179,31 @@ async def play_barge(ari, cid, name):
     try:
         await asyncio.wait(waiting, timeout=180, return_when=asyncio.FIRST_COMPLETED)
         if getter is not None and getter.done():
-            if getter.result() == "HANGUP":
+            digit = getter.result()
+            if digit == "HANGUP":
                 raise Hangup()
             try:
                 await ari.delete(f"/playbacks/{pid}")
             except Exception:
                 pass
-            return True
-        return False
+            return digit
+        return None
     finally:
         playbacks.pop(pid, None)
         if getter is not None and not getter.done():
             getter.cancel()
+
+
+async def play_answer(ari, cid, name):
+    """Проигрывает ответ: 1 повторяет, 5 озвучивает статус, любая другая цифра пропускает."""
+    for _ in range(5):
+        d = await play_barge(ari, cid, name)
+        if d == "1":
+            continue
+        if d == "5":
+            await handle_status(ari, cid)
+        return d
+    return None
 
 
 async def say(ari, cid, text):
@@ -315,32 +337,67 @@ async def originate_and_wait(ari, kind, key, attempts=4, answer_timeout=75, call
         return await _originate_and_wait(ari, kind, key, attempts, answer_timeout, call_timeout)
 
 
+CALLER_CODE = {"result": "210", "agentq": "500"}
+RING_BY_KIND = {"result": 1, "agentq": 2, "perm": 3, "form": 3}
+
+
+def caller_for(kind):
+    """Номер в caller ID зависит от типа звонка: перезвонив из списка пропущенных, попадаешь в нужное меню."""
+    base = settings.get("caller_id") or ""
+    code = CALLER_CODE.get(kind)
+    if not code:
+        return base
+    m = re.match(r"^(.*?)<[^>]*>\s*$", base)
+    name = (m.group(1) if m else base).strip()
+    return f"{name} <{code}>" if name else f"<{code}>"
+
+
 async def _originate_and_wait(ari, kind, key, attempts, answer_timeout, call_timeout):
     for _ in range(attempts):
-        ev = {"started": asyncio.Event(), "done": asyncio.Event()}
+        ev = {"started": asyncio.Event(), "done": asyncio.Event(), "failed": asyncio.Event()}
         pending[key] = ev
-        body = None
+        variables = {}
         if settings.get("auto_answer"):
-            body = {"variables": {"PJSIP_HEADER(add,Call-Info)": f"<sip:{settings.get('pc_ip')}>;answer-after=0"}}
+            variables["PJSIP_HEADER(add,Call-Info)"] = f"<sip:{settings.get('pc_ip')}>;answer-after=0"
+        if settings.get("ring_by_type"):
+            variables["PJSIP_HEADER(add,Alert-Info)"] = settings.get("ring_alert_template").replace("{n}", str(RING_BY_KIND.get(kind, 1)))
         try:
-            await ari.post(
+            ch = await ari.post(
                 "/channels",
-                body,
+                {"variables": variables} if variables else None,
                 endpoint=settings.get("phone_endpoint"),
                 app=settings.get("ari_app"),
                 appArgs=f"{kind},{key}",
-                callerId=settings.get("caller_id"),
+                callerId=caller_for(kind),
                 timeout=45,
             )
+            if isinstance(ch, dict) and ch.get("id"):
+                origin_ch[ch["id"]] = key
             log("call originated:", kind, key)
         except Exception as e:
             log("originate failed:", e)
             pending.pop(key, None)
             await asyncio.sleep(30)
             continue
+        started = asyncio.ensure_future(ev["started"].wait())
+        failed = asyncio.ensure_future(ev["failed"].wait())
         try:
-            await asyncio.wait_for(ev["started"].wait(), answer_timeout)
-        except asyncio.TimeoutError:
+            await asyncio.wait({started, failed}, timeout=answer_timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for f in (started, failed):
+                if not f.done():
+                    f.cancel()
+        if ev["failed"].is_set() and not ev["started"].is_set():
+            cause = ev.get("cause") or (None, "")
+            if cause[0] in (17, 21):
+                log("phone refused the call:", kind, key, "cause", cause[0], cause[1])
+                STATUS["phone_refused"] = {"ts": int(time.time()), "cause": cause[0], "text": cause[1]}
+            else:
+                log("no answer:", kind, key, "(cause", cause[0], str(cause[1]) + ")")
+            pending.pop(key, None)
+            await asyncio.sleep(30)
+            continue
+        if not ev["started"].is_set():
             log("no answer:", kind, key)
             pending.pop(key, None)
             await asyncio.sleep(30)
@@ -382,11 +439,13 @@ async def delivery_worker(ari):
                 if settings.get("dnd"):
                     log("do not disturb: result stays in history:", name)
                     asyncio.create_task(push_ntfy("Answer ready", ((e or {}).get("answer") or "")[:200]))
+                    asyncio.create_task(push_answer(name))
                     continue
                 ok = await originate_and_wait(ari, "result", name)
                 if not ok:
                     log("result not delivered by phone:", name)
                     asyncio.create_task(push_ntfy("Missed answer", ((e or {}).get("answer") or "")[:200]))
+                    asyncio.create_task(push_answer(name))
         except Exception as e:
             log("delivery error:", repr(e))
 
@@ -413,6 +472,7 @@ async def agent_worker(ari):
                 agentcalls.update(iid, status="voicemail")
                 log("do not disturb: agent call saved to voicemail:", iid)
                 asyncio.create_task(push_ntfy("Agent", item["text"][:200]))
+                asyncio.create_task(push_screen("/xml/inbox"))
                 continue
             agentcalls.update(iid, status="calling")
             ok = await originate_and_wait(ari, "agentq", iid, attempts=2, answer_timeout=45)
@@ -421,6 +481,7 @@ async def agent_worker(ari):
                 agentcalls.update(iid, status="voicemail")
                 log("agent call not delivered, saved to voicemail:", iid, ok)
                 asyncio.create_task(push_ntfy("Agent", item["text"][:200]))
+                asyncio.create_task(push_screen("/xml/inbox"))
         except Exception as e:
             log("agent worker error:", repr(e))
         finally:
@@ -459,6 +520,7 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
         except Exception as e:
             log("permission poll failed:", repr(e))
             perms = []
+        sync_screen_perms(sid, perms, pname, skip)
         for p in perms:
             rid = p["id"]
             if rid in skip:
@@ -471,7 +533,8 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
             log("permission asked:", p.get("action"), p.get("resources"))
             asked = live_active(live) and await inline_ask(live, lambda rid=rid: handle_permission(ari, live["cid"], rid))
             if not asked:
-                await originate_and_wait(ari, "perm", rid, attempts=1)
+                if not await originate_and_wait(ari, "perm", rid, attempts=1):
+                    asyncio.create_task(push_screen("/xml/inbox"))
             perm_ctx.pop(rid, None)
             jobs[jid]["state"] = tv("state.working")
         try:
@@ -479,6 +542,7 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
         except Exception as e:
             log("form poll failed:", repr(e))
             forms = []
+        sync_screen_forms(sid, forms, skip)
         batch = []
         for f in forms:
             if f["id"] in skip:
@@ -502,7 +566,8 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
             log("form asked:", len(batch), [f.get("title") for f in batch])
             asked = live_active(live) and await inline_ask(live, lambda key=key: handle_form(ari, live["cid"], key))
             if not asked:
-                await originate_and_wait(ari, "form", key, attempts=1)
+                if not await originate_and_wait(ari, "form", key, attempts=1):
+                    asyncio.create_task(push_screen("/xml/inbox"))
             batch_ctx.pop(key, None)
             for f in batch:
                 form_ctx.pop(f["id"], None)
@@ -530,6 +595,18 @@ async def pending_for_job(sid, skip):
     return perms or forms
 
 
+async def stop_job(job):
+    job["cancelled"] = True
+    try:
+        await oc.interrupt(job["sid"])
+        log("job interrupted by caller:", job["project"], job["session"])
+        return True
+    except Exception as e:
+        job.pop("cancelled", None)
+        log("interrupt failed:", repr(e))
+        return False
+
+
 async def handle_cancel(ari, cid):
     running = [j for j in jobs.values() if j.get("sid") and not j.get("cancelled")]
     if not running:
@@ -547,15 +624,7 @@ async def handle_cancel(ari, cid):
     if d != "1":
         await ari.play(cid, await say(ari, cid, tv("cancel.kept")))
         return
-    job["cancelled"] = True
-    try:
-        await oc.interrupt(job["sid"])
-        log("job interrupted by caller:", job["project"], job["session"])
-        msg = tv("cancel.done")
-    except Exception as e:
-        job.pop("cancelled", None)
-        log("interrupt failed:", repr(e))
-        msg = tv("cancel.fail")
+    msg = tv("cancel.done") if await stop_job(job) else tv("cancel.fail")
     await ari.play(cid, await say(ari, cid, msg))
 
 
@@ -608,6 +677,7 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
         stop.set()
         if watcher:
             await asyncio.gather(watcher, return_exceptions=True)
+        clear_screen(sid)
         jobs.pop(jid, None)
     history.add(
         {
@@ -642,6 +712,154 @@ async def mark_heard(audio=None, entry_id=None):
         await refresh_mwi()
 
 
+async def push_screen(path, priority=1):
+    if not settings.get("screen_push"):
+        return
+    try:
+        status, body = await xmlsrv.push(path, priority)
+        log("screen push:", status, path)
+    except Exception as ex:
+        log("screen push failed:", repr(ex))
+
+
+def sync_screen_perms(sid, perms, pname, skip):
+    live = {p["id"] for p in perms if p["id"] not in skip}
+    for rid in [r for r, c in screen_perms.items() if c["sid"] == sid and r not in live]:
+        screen_perms.pop(rid, None)
+    for p in perms:
+        if p["id"] in skip:
+            continue
+        res = clean_for_speech("; ".join(p.get("resources", [])[:1]), 40)
+        screen_perms.setdefault(p["id"], {"sid": sid, "title": f"{pname}: {p.get('action', '')} {res}".strip()})
+
+
+def sync_screen_forms(sid, forms, skip):
+    live = {f["id"] for f in forms if f["id"] not in skip}
+    for fid in [x for x, c in screen_forms.items() if c["sid"] == sid and x not in live]:
+        screen_forms.pop(fid, None)
+    for f in forms:
+        if f["id"] not in skip:
+            screen_forms.setdefault(f["id"], {"sid": sid, "form": f})
+
+
+def clear_screen(sid):
+    for reg in (screen_perms, screen_forms):
+        for k in [k for k, c in reg.items() if c["sid"] == sid]:
+            reg.pop(k, None)
+
+
+def screen_form_capable(form):
+    fields = [x for x in form.get("fields", []) if not x.get("hidden")]
+    if not fields:
+        return False
+    for x in fields:
+        if x.get("type") == "boolean" or (x.get("type") == "string" and x.get("options")):
+            continue
+        return False
+    return True
+
+
+def screen_tasks():
+    return [
+        {
+            "type": "task",
+            "id": jid,
+            "title": f"{j['project']}: {j['session']}",
+            "options": [(tv("scr.stop"), "stop"), (tv("scr.keep"), "keep")],
+        }
+        for jid, j in jobs.items()
+        if j.get("sid") and not j.get("cancelled")
+    ]
+
+
+def screen_inbox():
+    """Что ждёт ответа: разрешения, вопросы агента с вариантами и простые формы."""
+    items = []
+    for rid, c in screen_perms.items():
+        if rid in screen_done:
+            continue
+        items.append(
+            {
+                "type": "perm",
+                "id": rid,
+                "title": tv("scr.perm_title", text=c["title"]),
+                "options": [(tv("scr.allow_once"), "once"), (tv("scr.reject"), "reject"), (tv("scr.always"), "always")],
+            }
+        )
+    for it in agentcalls.recent(30):
+        if it["kind"] == "ask" and it["options"] and it["status"] in ("queued", "calling", "asked", "voicemail"):
+            items.append({"type": "ask", "id": it["id"], "title": tv("scr.q_title", text=it["text"]), "options": [(o, o) for o in it["options"]]})
+    for fid, c in screen_forms.items():
+        if fid not in screen_done and screen_form_capable(c["form"]):
+            items.append({"type": "formstep", "id": fid, "title": tv("scr.form_title", text=c["form"].get("title") or "")})
+    return items
+
+
+def screen_find(kind, ident):
+    pool = screen_tasks() if kind == "task" else screen_inbox()
+    return next((i for i in pool if i["type"] == kind and i["id"] == ident), None)
+
+
+def screen_form_step(fid, answers, skipped):
+    c = screen_forms.get(fid)
+    if not c or fid in screen_done:
+        return {"gone": True}
+    fields = [x for x in c["form"].get("fields", []) if not x.get("hidden")]
+    for n, x in enumerate(fields, 1):
+        k = x["key"]
+        if not _visible(x, answers) or k in answers or k in skipped:
+            continue
+        if x.get("type") == "boolean":
+            opts = [(tv("form.yes").capitalize(), True), (tv("form.no").capitalize(), False)]
+        else:
+            opts = [(str(o.get("label", o.get("value"))), o["value"]) for o in x.get("options") or []]
+        return {"field": {"key": k, "title": x.get("title") or k, "options": opts, "required": bool(x.get("required")) and x.get("default") is None}, "n": n, "total": len(fields)}
+    return {"done": True}
+
+
+async def screen_act(action, ident, value):
+    """Ответ с экрана телефона. Возвращает текст для экрана."""
+    try:
+        if action == "perm":
+            c = screen_perms.get(ident)
+            if not c or ident in screen_done:
+                return tv("scr.gone")
+            await oc.reply_permission(c["sid"], ident, value)
+            screen_done.add(ident)
+            log("permission reply (screen):", value)
+            return tv("scr.sent")
+        if action == "ask":
+            item = agentcalls.get(ident)
+            if not item or item["status"] not in ("queued", "calling", "asked", "voicemail"):
+                return tv("scr.gone")
+            agentcalls.update(ident, status="answered", answer=str(value), answered_ts=time.time())
+            await refresh_mwi(force=True)
+            log("agent question answered (screen):", ident, repr(value))
+            return tv("scr.sent")
+        if action == "form":
+            c = screen_forms.get(ident)
+            if not c or ident in screen_done:
+                return tv("scr.gone")
+            answers = dict(value)
+            for x in c["form"].get("fields", []):
+                if x["key"] not in answers and x.get("default") is not None:
+                    answers[x["key"]] = x["default"]
+            await oc.reply_form(c["sid"], ident, answers)
+            screen_done.add(ident)
+            log("form reply (screen):", c["form"].get("title"), answers)
+            return tv("scr.sent")
+        if action == "task":
+            if value != "stop":
+                return tv("cancel.kept")
+            job = jobs.get(ident)
+            if not job or not job.get("sid") or job.get("cancelled"):
+                return tv("scr.gone")
+            return tv("cancel.done") if await stop_job(job) else tv("cancel.fail")
+    except Exception as e:
+        log("screen action failed:", repr(e))
+    return tv("scr.failed")
+
+
 async def push_answer(name):
     if not settings.get("screen_push"):
         return
@@ -671,7 +889,7 @@ async def handle_replay(ari, cid):
         if not name or not os.path.exists(os.path.join(AUDIO_DIR_WIN, name + ".wav")):
             await mark_heard(entry_id=e["id"])
             continue
-        await play_barge(ari, cid, name)
+        await play_answer(ari, cid, name)
         await mark_heard(entry_id=e["id"])
         played = e
     if played and played.get("sid"):
@@ -739,7 +957,7 @@ async def stay_on_line(ari, cid, project, session, text, cfg=None):
             name = live["fut"].result()
             played = True
             asyncio.create_task(push_answer(name))
-            await play_barge(ari, cid, name)
+            await play_answer(ari, cid, name)
             await mark_heard(audio=name)
             await follow_up(ari, cid, name)
             return
@@ -877,10 +1095,10 @@ async def follow_up(ari, cid, name):
 
 async def handle_permission(ari, cid, rid):
     ctx = perm_ctx.get(rid)
-    if not ctx:
+    if not ctx or rid in screen_done:
         return
     d = await choose(ari, cid, ctx["text"], {"1", "2", "3"})
-    if d is None:
+    if d is None or rid in screen_done:
         return
     decision = {"1": "once", "2": "reject", "3": "always"}[d]
     await oc.reply_permission(ctx["sid"], rid, decision)
@@ -997,7 +1215,7 @@ async def _ask_field(ari, cid, field, qn, total):
 
 async def handle_form(ari, cid, key):
     fids = batch_ctx.get(key, [])
-    forms = [form_ctx[f]["form"] for f in fids if f in form_ctx]
+    forms = [form_ctx[f]["form"] for f in fids if f in form_ctx and f not in screen_done]
     if not forms:
         return
     n = len(forms)
@@ -1021,6 +1239,8 @@ async def handle_form(ari, cid, key):
                 else:
                     continue
             answers[field["key"]] = value
+        if form["id"] in screen_done:
+            continue
         if skipped:
             try:
                 await oc.cancel_form(ctx["sid"], form["id"])
@@ -1077,6 +1297,8 @@ async def handle_agent_call(ari, cid, iid):
         await play_barge(ari, cid, name)
         agentcalls.update(iid, status="delivered")
         return
+    if item["status"] == "answered":
+        return
     agentcalls.update(iid, status="asked")
     try:
         answer = await _ask_agent_question(ari, cid, item)
@@ -1086,6 +1308,9 @@ async def handle_agent_call(ari, cid, iid):
     if answer is None:
         agentcalls.update(iid, status="voicemail")
         await ari.play(cid, await say(ari, cid, tv("agent.no_answer")))
+        return
+    cur = agentcalls.get(iid)
+    if cur and cur["status"] == "answered":
         return
     agentcalls.update(iid, status="answered", answer=answer, answered_ts=time.time())
     log("agent question answered:", iid, repr(answer))
@@ -1236,7 +1461,7 @@ async def on_start(ari, ev):
                 await ari.play(cid, "nocode")
         elif args and args[0] == "result":
             asyncio.create_task(push_answer(args[1]))
-            await play_barge(ari, cid, args[1])
+            await play_answer(ari, cid, args[1])
             await mark_heard(audio=args[1])
             await follow_up(ari, cid, args[1])
         elif args and args[0] == "replay":
@@ -1294,6 +1519,7 @@ def bridge_status():
         "queue": delivery_q.qsize(),
         "unheard": history.unheard_count(),
         "voicemail": agentcalls.voicemail_count(),
+        "phone_refused": STATUS.get("phone_refused"),
         "jobs": list(jobs.values()),
     }
 
@@ -1350,7 +1576,11 @@ async def main():
     await aiohttp.web.TCPSite(runner, host, 8090).start()
     log("web UI: http://%s:8090%s" % (host, " (password protected)" if settings.get("web_password") else ""))
     try:
-        await xmlsrv.start(bridge_status, lambda eid: mark_heard(entry_id=eid))
+        await xmlsrv.start(
+            bridge_status,
+            lambda eid: mark_heard(entry_id=eid),
+            {"inbox": screen_inbox, "tasks": screen_tasks, "find": screen_find, "act": screen_act, "form_step": screen_form_step},
+        )
         log("phone XML server on port", settings.get("xml_port"))
     except Exception as e:
         log("phone XML server failed:", repr(e))
@@ -1384,6 +1614,12 @@ async def main():
                             q = queues.get(ev["channel"]["id"])
                             if q:
                                 q.put_nowait(ev["digit"])
+                        elif t == "ChannelDestroyed":
+                            key = origin_ch.pop(ev["channel"]["id"], None)
+                            p = pending.get(key) if key else None
+                            if p and not p["started"].is_set():
+                                p["cause"] = (ev.get("cause"), ev.get("cause_txt"))
+                                p["failed"].set()
                         elif t == "PlaybackFinished":
                             fut = playbacks.get(ev["playback"]["id"])
                             if fut and not fut.done():

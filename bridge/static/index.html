@@ -262,6 +262,13 @@
       </div>
 
       <div class="panel">
+        <h3>Качество звука последнего звонка</h3>
+        <p class="help">Данные берутся с веб-страницы телефона. Нужен включённый веб-доступ телефона.</p>
+        <div id="stats" class="muted">Нажмите «Обновить».</div>
+        <div class="row"><button id="statsbtn">Обновить</button></div>
+      </div>
+
+      <div class="panel">
         <h3>Последние ответы</h3>
         <div id="recent" class="muted" style="margin-top:8px">Загрузка...</div>
       </div>
@@ -451,6 +458,9 @@
       <h2>Звонки агента</h2>
       <div class="panel">
         <label class="switch"><span><strong>Не беспокоить</strong><span class="help" style="display:block">Звонки агента уходят в голосовую почту, ответы не звонят; номер 230 переключает режим</span></span><input type="checkbox" id="dnd"></label>
+      </div>
+      <div class="panel">
+        <label class="switch"><span><strong>Разная мелодия по типу звонка</strong><span class="help" style="display:block">Экспериментально. Слышна только при выключенном автоответе телефона: ответ, вопрос агента и разрешение звонят по-разному.</span></span><input type="checkbox" id="ringtype"></label>
       </div>
       <div class="panel">
         <div class="fields">
@@ -670,6 +680,23 @@ async function loadPhonebook() {
 }
 $("pbsearch").addEventListener("input", renderPhonebook);
 
+/* ---------- качество звука ---------- */
+const STAT_LABELS = [
+  ["Sender Codec", "Кодек отправки"], ["Rcvr Codec", "Кодек приёма"], ["Sender Packets", "Пакетов отправлено"],
+  ["Rcvr Packets", "Пакетов принято"], ["Rcvr Lost Packets", "Потеряно пакетов"], ["Rcvr Discarded", "Отброшено пакетов"],
+  ["Avg Jitter", "Средний джиттер"], ["Max Jitter", "Максимальный джиттер"], ["MOS LQK", "MOS (оценка качества)"],
+  ["Remote Address", "Удалённый адрес"], ["Start Time", "Начало потока"],
+];
+async function loadStats() {
+  try {
+    const r = await j("/api/phone-stats");
+    if (!r.ok) { $("stats").textContent = r.error; return; }
+    $("stats").innerHTML = "<table><tbody>" + STAT_LABELS.filter(([k]) => r.stats[k] !== undefined)
+      .map(([k, l]) => `<tr><td>${esc(T(l))}</td><td>${esc(r.stats[k])}</td></tr>`).join("") + "</tbody></table>";
+  } catch (e) { $("stats").textContent = e.message; }
+}
+$("statsbtn").addEventListener("click", loadStats);
+
 /* ---------- звонки агента ---------- */
 const CALL_STATUS = { queued: "в очереди", calling: "звоним", asked: "задан", answered: "отвечен", delivered: "доставлено", voicemail: "в голосовой почте", expired: "истёк" };
 async function loadCalls() {
@@ -677,6 +704,7 @@ async function loadCalls() {
   try {
     const [r, s] = await Promise.all([j("/api/agent/calls"), j("/api/settings")]);
     $("dnd").checked = !!s.dnd;
+    $("ringtype").checked = !!s.ring_by_type;
     if (document.activeElement !== $("stay")) $("stay").value = s.stay_on_line_sec;
     if (document.activeElement !== $("ntfy")) $("ntfy").value = s.ntfy_url || "";
     $("vmcount").textContent = r.voicemail ? T("— в голосовой почте: ") + r.voicemail + T(" (номер 500)") : "";
@@ -689,6 +717,10 @@ async function loadCalls() {
 }
 $("dnd").addEventListener("change", async () => {
   try { await put("/api/settings", { dnd: $("dnd").checked }); toast($("dnd").checked ? T("Не беспокоить включено") : T("Не беспокоить выключено")); }
+  catch (e) { say("callsmsg", e.message, "err"); }
+});
+$("ringtype").addEventListener("change", async () => {
+  try { await put("/api/settings", { ring_by_type: $("ringtype").checked }); toast($("ringtype").checked ? T("Разная мелодия включена") : T("Разная мелодия выключена")); }
   catch (e) { say("callsmsg", e.message, "err"); }
 });
 $("ntfysave").addEventListener("click", async () => {

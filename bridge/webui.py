@@ -54,6 +54,16 @@ async def phonebook(request):
     return web.json_response({"items": pbook.entries(t)})
 
 
+async def phone_stats(request):
+    import phonestats
+
+    try:
+        data = await asyncio.to_thread(phonestats.fetch)
+    except Exception as e:
+        return web.json_response({"ok": False, "error": t("api.stats_off", err=str(e)[:120])})
+    return web.json_response({"ok": True, "stats": data})
+
+
 async def get_bindings(request):
     return web.json_response(bindings.load())
 
@@ -584,6 +594,7 @@ def make_app(on_voice_change=None, status_cb=None, test_call=None, ari_reconnect
             web.get("/api/sessions", sessions),
             web.get("/api/bindings", get_bindings),
             web.get("/api/phonebook", phonebook),
+            web.get("/api/phone-stats", phone_stats),
             web.post("/api/agent/call", agent_create),
             web.get("/api/agent/call/{id}", agent_get),
             web.get("/api/agent/calls", agent_list),

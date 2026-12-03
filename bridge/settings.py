@@ -50,6 +50,8 @@ DEFAULTS = {
     "dnd": False,
     "lang": "en",
     "stay_on_line_sec": 30,
+    "ring_by_type": False,
+    "ring_alert_template": "Bellcore-dr{n}",
     "ntfy_url": "",
     "auto_answer": True,
     "tts_provider": "local",
@@ -61,7 +63,7 @@ DEFAULTS = {
     "yandex_speed": 1.0,
 }
 INT_RANGES = {"max_speech_chars": (100, 5000), "job_timeout": (60, 86400), "pickup_delay": (0, 10), "hear_tries": (1, 10), "stay_on_line_sec": (0, 600), "xml_port": (1024, 65535)}
-BOOL_KEYS = ("mwi", "screen_push", "auto_answer", "dnd")
+BOOL_KEYS = ("mwi", "screen_push", "auto_answer", "dnd", "ring_by_type")
 PROVIDERS = ("local", "yandex")
 FLOAT_RANGES = {"yandex_speed": (0.1, 3.0)}
 SECRET_KEYS = ("ari_pass", "yandex_api_key", "opencode_password", "web_password")
@@ -187,6 +189,11 @@ def _validate(k, v):
         raise ValueError(_t("val.output"))
     if k == "lang" and v not in ("ru", "en"):
         raise ValueError(_t("val.lang"))
+    if k == "ring_alert_template":
+        v = str(v).strip()
+        if not v or len(v) > 80 or re.search(r"[\r\n]", v):
+            raise ValueError(_t("val.ring_template"))
+        return v
     if k == "ntfy_url":
         if v and not re.match(r"^https?://[^\s]+$", v):
             raise ValueError(_t("val.ntfy"))

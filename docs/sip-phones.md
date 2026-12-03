@@ -13,6 +13,8 @@ The Cisco 7911 is the phone the project was built and tested with. Any SIP phone
 | Voicemail lamp (message waiting) | only if the phone supports MWI (`message-summary`) | yes |
 | On-screen status, answers and phone book on the screen (XML pages) | no | yes |
 | Phone book from the phone's directory button (XML) | no | yes |
+| Answer from the screen, stop a task, idle summary, quick dial (XML) | no | yes |
+| Caller ID by call type (missed calls lead to the right menu) | yes, if the phone keeps a call list | yes |
 | Configuration by TFTP | no, configure by hand | yes |
 
 The numbers 220 (spoken status) and 500 (voicemail) replace the on-screen status on phones without XML support.

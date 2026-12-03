@@ -88,7 +88,8 @@
   <versionStamp>1</versionStamp>  <deviceSecurityMode>1</deviceSecurityMode>
   <authenticationURL>http://__PC_IP__:8092/auth</authenticationURL>
   <directoryURL>http://__PC_IP__:8092/xml/directory</directoryURL>
-  <idleURL></idleURL>
+  <idleURL>http://__PC_IP__:8092/xml/idle</idleURL>
+  <idleTimeout>60</idleTimeout>
   <informationURL>http://__PC_IP__:8092/xml/status</informationURL>
   <messagesURL></messagesURL>
   <servicesURL>http://__PC_IP__:8092/xml/services</servicesURL>
