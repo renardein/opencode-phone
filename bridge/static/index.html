@@ -170,6 +170,7 @@
   pre { margin: 0; padding: 14px 16px; font: 12.5px/1.6 var(--mono); background: var(--sunken); border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: 68vh; tab-size: 4; }
   audio { width: 100%; margin-top: 10px; height: 36px; }
   .searchbar { margin-bottom: 4px; }
+  .tag { display: inline-block; font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--sunken); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
   #toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 12px); background: var(--ink); color: var(--ground); padding: 10px 18px; border-radius: 10px; opacity: 0; transition: opacity .25s var(--ease), transform .25s var(--ease); pointer-events: none; font-size: 14px; box-shadow: var(--shadow); }
   #toast.show { opacity: 1; transform: translate(-50%, 0); }
 
@@ -192,6 +193,7 @@
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-contacts" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><circle cx="12" cy="10" r="2.5"/><path d="M8 17c.8-1.7 2.2-2.5 4-2.5s3.2.8 4 2.5"/></symbol>
   <symbol id="i-activity" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></symbol>
   <symbol id="i-hash" viewBox="0 0 24 24"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></symbol>
   <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
@@ -213,6 +215,7 @@
     </div>
     <nav id="nav" aria-label="Разделы">
       <a href="#overview" data-tab="overview"><svg><use href="#i-activity"/></svg><span>Обзор</span></a>
+      <a href="#phonebook" data-tab="phonebook"><svg><use href="#i-contacts"/></svg><span>Телефонная книга</span></a>
       <a href="#calls" data-tab="calls"><svg><use href="#i-phone"/></svg><span>Звонки агента</span></a>
       <a href="#history" data-tab="history"><svg><use href="#i-clock"/></svg><span>История</span></a>
       <a href="#bindings" data-tab="bindings"><svg><use href="#i-hash"/></svg><span>Коды сессий</span></a>
@@ -423,6 +426,19 @@
       <div id="imsg" class="msg" role="status"></div>
     </section>
 
+    <!-- ТЕЛЕФОННАЯ КНИГА -->
+    <section id="tab-phonebook">
+      <h2>Телефонная книга</h2>
+      <div class="panel">
+        <p class="help">Номера, которые можно набрать с телефона 1001. Поиск работает по номеру и названию.</p>
+        <div class="searchbar"><input type="search" id="pbsearch" placeholder="Поиск по номеру или названию" aria-label="Поиск по номеру или названию"></div>
+        <table style="margin-top:10px">
+          <thead><tr><th>Номер</th><th>Название</th><th>Подробности</th><th>Тип</th></tr></thead>
+          <tbody id="pbrows"><tr><td colspan="4" class="muted">Загрузка...</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- ЗВОНКИ АГЕНТА -->
     <section id="tab-calls">
       <h2>Звонки агента</h2>
@@ -523,7 +539,7 @@ function toast(text) {
 function say(id, text, cls) { const e = $(id); e.textContent = text; e.className = "msg" + (cls ? " " + cls : ""); }
 
 /* ---------- вкладки ---------- */
-const TABS = ["overview", "bindings", "agent", "calls", "voice", "pron", "integration", "history", "log"];
+const TABS = ["overview", "phonebook", "bindings", "agent", "calls", "voice", "pron", "integration", "history", "log"];
 function showTab() {
   let t = location.hash.slice(1);
   if (!TABS.includes(t)) t = "overview";
@@ -536,6 +552,7 @@ function showTab() {
   if (t === "log") loadLog();
   if (t === "history") loadHistory();
   if (t === "calls") loadCalls();
+  if (t === "phonebook") loadPhonebook();
 }
 document.querySelectorAll("#nav a").forEach(a => a.addEventListener("click", () => { location.hash = a.dataset.tab; }));
 window.addEventListener("hashchange", showTab);
@@ -628,6 +645,23 @@ async function loadHistory() {
   } catch (e) { $("history").textContent = e.message; }
 }
 $("hsearch").addEventListener("input", renderHistory);
+
+/* ---------- телефонная книга ---------- */
+const PB_KIND = { service: "Сервис", session: "Сессия", line: "Линия" };
+let PHONEBOOK = [];
+function renderPhonebook() {
+  const q = $("pbsearch").value.trim().toLowerCase();
+  const items = q ? PHONEBOOK.filter(x => [x.code, x.label, x.detail].join(" ").toLowerCase().includes(q)) : PHONEBOOK;
+  $("pbrows").innerHTML = items.length
+    ? items.map(x => `<tr><td class="code">${esc(x.code)}</td><td>${esc(x.label)}</td><td class="muted">${esc(x.detail)}</td><td><span class="tag">${esc(T(PB_KIND[x.kind]))}</span></td></tr>`).join("")
+    : `<tr><td colspan="4" class="muted">${esc(T("Ничего не найдено."))}</td></tr>`;
+}
+async function loadPhonebook() {
+  if (!$("tab-phonebook").classList.contains("on")) return;
+  try { PHONEBOOK = (await j("/api/phonebook")).items; renderPhonebook(); }
+  catch (e) { $("pbrows").innerHTML = `<tr><td colspan="4" class="muted">${esc(e.message)}</td></tr>`; }
+}
+$("pbsearch").addEventListener("input", renderPhonebook);
 
 /* ---------- звонки агента ---------- */
 const CALL_STATUS = { queued: "в очереди", calling: "звоним", asked: "задан", answered: "отвечен", delivered: "доставлено", voicemail: "в голосовой почте", expired: "истёк" };
