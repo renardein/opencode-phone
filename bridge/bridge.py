@@ -1,5 +1,7 @@
 import asyncio
+import contextvars
 import difflib
+import hmac
 import json
 import os
 import re
@@ -36,6 +38,7 @@ if os.environ.get("LOG_TEE"):
 import agentcalls
 import agentcfg
 import bindings
+import gateway
 import history
 import mwi
 import oc
@@ -60,6 +63,8 @@ form_ctx = {}
 batch_ctx = {}
 pending = {}
 origin_ch = {}
+origin_via = {}
+CALL_ORIGIN = contextvars.ContextVar("call_origin", default=None)
 screen_perms = {}
 screen_forms = {}
 screen_done = set()
@@ -132,8 +137,8 @@ class Ari:
                 raise RuntimeError(f"ARI {path} {r.status}: {data[:200]}")
             return json.loads(data) if data else {}
 
-    async def delete(self, path):
-        async with self.http.delete(f"{self.base}/ari{path}", auth=self.auth) as r:
+    async def delete(self, path, **params):
+        async with self.http.delete(f"{self.base}/ari{path}", params=params, auth=self.auth) as r:
             await r.read()
 
     async def get_bytes(self, path):
@@ -330,10 +335,33 @@ def clean_for_speech(text, limit=None):
     return text
 
 
-async def originate_and_wait(ari, kind, key, attempts=4, answer_timeout=75, call_timeout=900):
+def default_origin(cfg=None):
+    """Куда звонить, когда звонок не связан с запросом (звонки агента, проверочный): настройка «Куда звонит мост»."""
+    cfg = cfg or settings.load()
+    if cfg["call_via"] == "cell" and cfg["cell_number"]:
+        return {"via": "cell", "number": cfg["cell_number"]}
+    return {"via": "phone"}
+
+
+def cell_origin(number):
+    """Обратный звонок на тот номер, с которого позвонили (в записи из настроек, если это тот же номер)."""
+    cn = settings.get("cell_number")
+    if cn and gateway.normalize(cn) == gateway.normalize(number):
+        return {"via": "cell", "number": cn}
+    return {"via": "cell", "number": re.sub(r"[^0-9+]", "", str(number))}
+
+
+async def originate_and_wait(ari, kind, key, attempts=4, answer_timeout=75, call_timeout=900, origin=None):
     # на телефоне одна линия: исходящие вызовы идут по одному, а не сталкиваются
-    async with phone_lock:
-        return await _originate_and_wait(ari, kind, key, attempts, answer_timeout, call_timeout)
+    origin = origin or default_origin()
+    if origin.get("via") == "cell" and not origin.get("number"):
+        origin = {"via": "phone"}
+    origin_via[key] = origin
+    try:
+        async with phone_lock:
+            return await _originate_and_wait(ari, kind, key, attempts, answer_timeout, call_timeout, origin)
+    finally:
+        origin_via.pop(key, None)
 
 
 CALLER_CODE = {"result": "210", "agentq": "500"}
@@ -351,20 +379,26 @@ def caller_for(kind):
     return f"{name} <{code}>" if name else f"<{code}>"
 
 
-async def _originate_and_wait(ari, kind, key, attempts, answer_timeout, call_timeout):
+async def _originate_and_wait(ari, kind, key, attempts, answer_timeout, call_timeout, origin):
     for _ in range(attempts):
         ev = {"started": asyncio.Event(), "done": asyncio.Event(), "failed": asyncio.Event()}
         pending[key] = ev
         variables = {}
-        if settings.get("auto_answer"):
-            variables["PJSIP_HEADER(add,Call-Info)"] = f"<sip:{settings.get('pc_ip')}>;answer-after=0"
-        if settings.get("ring_by_type"):
-            variables["PJSIP_HEADER(add,Alert-Info)"] = settings.get("ring_alert_template").replace("{n}", str(RING_BY_KIND.get(kind, 1)))
+        cfg = settings.load()
+        if origin["via"] == "cell":
+            variables["PJSIP_HEADER(add,X-VSA-Dial)"] = origin["number"]
+            endpoint = gateway.endpoint_for(cfg["cell_trunk"])
+        else:
+            endpoint = cfg["phone_endpoint"]
+            if cfg["auto_answer"]:
+                variables["PJSIP_HEADER(add,Call-Info)"] = f"<sip:{cfg['pc_ip']}>;answer-after=0"
+            if cfg["ring_by_type"]:
+                variables["PJSIP_HEADER(add,Alert-Info)"] = cfg["ring_alert_template"].replace("{n}", str(RING_BY_KIND.get(kind, 1)))
         try:
             ch = await ari.post(
                 "/channels",
                 {"variables": variables} if variables else None,
-                endpoint=settings.get("phone_endpoint"),
+                endpoint=endpoint,
                 app=settings.get("ari_app"),
                 appArgs=f"{kind},{key}",
                 callerId=caller_for(kind),
@@ -440,7 +474,7 @@ async def delivery_worker(ari):
                     asyncio.create_task(push_ntfy("Answer ready", ((e or {}).get("answer") or "")[:200]))
                     asyncio.create_task(push_answer(name))
                     continue
-                ok = await originate_and_wait(ari, "result", name)
+                ok = await originate_and_wait(ari, "result", name, origin=item.get("origin"))
                 if not ok:
                     log("result not delivered by phone:", name)
                     asyncio.create_task(push_ntfy("Missed answer", ((e or {}).get("answer") or "")[:200]))
@@ -531,7 +565,7 @@ def with_sub(title, sub):
     return f"{title}, {tv('sub.label', name=short(sub, 40))}" if sub else title
 
 
-async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=frozenset()):
+async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=frozenset(), origin=None):
     tries = {}
     while not stop.is_set():
         perms = await tree_items(sid, oc.list_permissions)
@@ -548,7 +582,7 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
             log("permission asked:", p.get("action"), p.get("resources"), ("subagent " + p["_sub"]) if p["_sub"] else "")
             asked = live_active(live) and await inline_ask(live, lambda rid=rid: handle_permission(ari, live["cid"], rid))
             if not asked:
-                if not await originate_and_wait(ari, "perm", rid, attempts=1):
+                if not await originate_and_wait(ari, "perm", rid, attempts=1, origin=origin):
                     asyncio.create_task(push_screen("/xml/inbox"))
             perm_ctx.pop(rid, None)
             jobs[jid]["state"] = tv("state.working")
@@ -577,7 +611,7 @@ async def permission_watcher(ari, sid, pname, title, stop, jid, live=None, skip=
             log("form asked:", len(batch), [f.get("title") for f in batch])
             asked = live_active(live) and await inline_ask(live, lambda key=key: handle_form(ari, live["cid"], key))
             if not asked:
-                if not await originate_and_wait(ari, "form", key, attempts=1):
+                if not await originate_and_wait(ari, "form", key, attempts=1, origin=origin):
                     asyncio.create_task(push_screen("/xml/inbox"))
             batch_ctx.pop(key, None)
             for f in batch:
@@ -637,6 +671,7 @@ async def handle_cancel(ari, cid):
 
 async def run_job(ari, project, session, text, cfg=None, live=None):
     jid = uuid.uuid4().hex[:8]
+    origin = CALL_ORIGIN.get()
     pname = project_name(project["canonical"])
     title = short(session["title"]) if session else tv("job.voice_title", text=short(text, 35))
     jobs[jid] = {"project": pname, "session": title, "prompt": short(text, 80), "state": tv("state.sending"), "since": time.time()}
@@ -659,7 +694,7 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
         usage_before = await oc.safe_usage(sid)
         await oc.send_prompt(sid, agent_hint() + text)
         jobs[jid]["state"] = tv("state.working")
-        watcher = asyncio.create_task(permission_watcher(ari, sid, pname, title, stop, jid, live, skip))
+        watcher = asyncio.create_task(permission_watcher(ari, sid, pname, title, stop, jid, live, skip, origin))
         done = True
         while True:
             done = await oc.wait_idle(sid)
@@ -704,7 +739,7 @@ async def run_job(ari, project, session, text, cfg=None, live=None):
     if live and not live["abandoned"] and not live["fut"].done():
         live["fut"].set_result(name)
     else:
-        await delivery_q.put({"name": name})
+        await delivery_q.put({"name": name, "origin": origin})
     await refresh_mwi()
 
 
@@ -982,7 +1017,7 @@ async def stay_on_line(ari, cid, project, session, text, cfg=None):
             if not done.done():
                 done.set_result(False)
         if not played and live["fut"].done() and not live["fut"].cancelled():
-            await delivery_q.put({"name": live["fut"].result()})
+            await delivery_q.put({"name": live["fut"].result(), "origin": CALL_ORIGIN.get()})
 
 
 async def talk(ari, cid, project, session, cfg=None):
@@ -1456,6 +1491,72 @@ async def handle_operator(ari, cid):
     await talk(ari, cid, project, session)
 
 
+GW_FAILS = []
+
+
+async def handle_dialcheck(ari, cid, number):
+    """Звонок с SIP-телефона наружу через шлюз (набор «9» + номер). True: канал возвращён в диалплан."""
+    cfg = settings.load()
+    digits = str(number or "")
+    phrase = None
+    if not cfg["dial_out"]:
+        phrase = "dial.off"
+    elif not re.match(r"^\d{3,20}$", digits):
+        phrase = "dial.bad"
+    if phrase:
+        log("dial out refused:", phrase)
+        await ari.post(f"/channels/{cid}/answer")
+        await ari.play(cid, await say(ari, cid, tv(phrase)))
+        return False
+    log("dial out: ***" + digits[-4:])
+    await ari.post(f"/channels/{cid}/variable", variable="DIALOK", value="1")
+    await ari.post(f"/channels/{cid}/continue")
+    return True
+
+
+async def read_pin(ari, cid, pin):
+    """Три попытки ввести PIN (цифры до решётки). Верный PIN сравнивается за постоянное время."""
+    q = queues[cid]
+    for _ in range(3):
+        d = await ask(ari, cid, tv("gw.pin_prompt"), timeout=8)
+        digits = ""
+        while d is not None:
+            if d == "#":
+                break
+            if d.isdigit():
+                digits += d
+                if len(digits) >= 8:
+                    break
+            try:
+                d = await asyncio.wait_for(q.get(), 5)
+            except asyncio.TimeoutError:
+                break
+            if d == "HANGUP":
+                raise Hangup()
+        if digits and hmac.compare_digest(digits.encode(), pin.encode()):
+            return True
+    return False
+
+
+async def gateway_gate(ari, cid, number):
+    """Звонок с сотового через шлюз: белый список, затем ответ и PIN. True — пускать в меню."""
+    cfg = settings.load()
+    now = time.time()
+    GW_FAILS[:] = [x for x in GW_FAILS if now - x < 600]
+    if len(GW_FAILS) >= 5 or not gateway.is_allowed(number, cfg["cell_allowed"]):
+        log("gateway: call refused")
+        await ari.delete(f"/channels/{cid}", reason="busy")
+        return False
+    await ari.post(f"/channels/{cid}/answer")
+    if cfg["cell_pin"] and not await read_pin(ari, cid, cfg["cell_pin"]):
+        GW_FAILS.append(now)
+        log("gateway: wrong PIN")
+        await ari.play(cid, await say(ari, cid, tv("gw.pin_bad")))
+        return False
+    await asyncio.sleep(0.3)
+    return True
+
+
 async def on_start(ari, ev):
     ch = ev["channel"]
     args = ev.get("args", [])
@@ -1465,8 +1566,18 @@ async def on_start(ari, ev):
     key = args[1] if len(args) > 1 and args[0] in ("result", "perm", "form", "agentq") else None
     if key and key in pending:
         pending[key]["started"].set()
+    via_gateway = False
+    continued = False
+    CALL_ORIGIN.set((origin_via.get(key) if key else None) or {"via": "phone"})
     try:
-        if args and args[0] in ("call", "bound", "voicemail", "operator"):
+        if args and args[0] == "gateway":
+            caller = args[1] if len(args) > 1 else ""
+            if not await gateway_gate(ari, cid, caller):
+                return
+            via_gateway = True
+            CALL_ORIGIN.set(cell_origin(caller))
+            args = ["call"]
+        if not via_gateway and args and args[0] in ("call", "bound", "voicemail", "operator"):
             delay = settings.get("pickup_delay")
             if delay:
                 log("waiting", delay, "s after pickup")
@@ -1506,13 +1617,16 @@ async def on_start(ari, ev):
             await handle_status(ari, cid)
         elif args and args[0] == "dnd":
             await handle_dnd(ari, cid)
+        elif args and args[0] == "dialcheck":
+            continued = await handle_dialcheck(ari, cid, args[1] if len(args) > 1 else "")
     except Hangup:
         log("caller hung up")
     except Exception as e:
         log("handler error:", repr(e))
     finally:
         queues.pop(cid, None)
-        await ari.hangup(cid)
+        if not continued:
+            await ari.hangup(cid)
         if key and key in pending:
             pending[key]["done"].set()
 

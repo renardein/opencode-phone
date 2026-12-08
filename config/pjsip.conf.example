@@ -58,3 +58,35 @@ type=aor
 max_contacts=1
 remove_existing=yes
 qualify_frequency=30
+
+
+
+; Сотовый шлюз (android-voice-sip-agent): телефон регистрируется транком, см. docs/cellular-gateway.ru.md
+; Cell gateway (android-voice-sip-agent): the phone registers as a trunk, see docs/cellular-gateway.md
+[android-gw]
+type=endpoint
+transport=transport-udp
+context=from-gateway
+aors=android-gw
+auth=android-gw-auth
+identify_by=username,auth_username
+disallow=all
+allow=ulaw,alaw
+dtmf_mode=rfc4733
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+trust_id_inbound=yes
+
+[android-gw-auth]
+type=auth
+auth_type=userpass
+username=android-gw
+password=__PASSWORD_GW__
+
+[android-gw]
+type=aor
+max_contacts=1
+remove_existing=yes
+qualify_frequency=60

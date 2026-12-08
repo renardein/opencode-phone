@@ -308,6 +308,7 @@ async def get_settings(request):
     s = settings.load()
     for k in settings.SECRET_KEYS:
         s.pop(k, None)
+    s["cell_pin_set"] = bool(settings.get("cell_pin"))
     return web.json_response(s)
 
 
@@ -322,10 +323,16 @@ async def post_restart(request):
 
 async def put_settings(request):
     old = settings.load()
+    body = await request.json()
+    if body.pop("clear_cell_pin", False):
+        settings.clear_secret("cell_pin")
     try:
-        saved = settings.save(await request.json())
+        saved = settings.save(body)
     except ValueError as e:
         return web.json_response({"error": str(e)}, status=400)
+    for k in settings.SECRET_KEYS:
+        saved.pop(k, None)
+    saved["cell_pin_set"] = bool(settings.get("cell_pin"))
     vcb = request.app.get("on_voice_change")
     if vcb and saved.get("lang") != old.get("lang"):
         asyncio.create_task(vcb())

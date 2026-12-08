@@ -31,7 +31,7 @@ The numbers 220 (spoken status) and 500 (voicemail) replace the on-screen status
 ## 2. Asterisk side (already in the repository)
 
 1. Run `scripts/init_config.py` (or `docker compose run --rm init ...`). It creates `config/pjsip.conf` with the line `1001`, its password and the transport. The password is random and printed once: keep it, you will need it on the phone.
-2. The dialplan in `config/extensions.conf` handles these numbers: `200` call the agent, `210` latest answers, `220` spoken status, `230` do not disturb, `240` stop a task, `0` operator, `500` voicemail, `3xx` bound sessions.
+2. The dialplan in `config/extensions.conf` handles these numbers: `200` call the agent, `210` latest answers, `220` spoken status, `230` do not disturb, `240` stop a task, `0` operator, `500` voicemail, `3xx` bound sessions, `9` + a number an outgoing call through the cell gateway (off by default, see [cellular-gateway.md](cellular-gateway.md)).
 3. Restart Asterisk after changing these files (`docker compose restart asterisk`, when no calls are running).
 
 ## 3. Configure the phone

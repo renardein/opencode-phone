@@ -30,6 +30,7 @@ def main():
     secrets_map = {
         "__PASSWORD_1001__": secrets.token_hex(7),
         "__PASSWORD_1002__": secrets.token_hex(7),
+        "__PASSWORD_GW__": secrets.token_hex(10),
         "__ARI_PASSWORD__": secrets.token_hex(7),
         "__PC_IP__": a.pc_ip,
     }
@@ -77,7 +78,7 @@ def main():
         print("Он сохранён в settings.json; показывается только сейчас.")
     else:
         print("\nПароль панели уже задан, не изменён.")
-    print("\nПароли линий 1001 (телефон) и 1002 (MicroSIP) лежат в config/pjsip.conf.")
+    print("\nПароли линий 1001 (телефон), 1002 (MicroSIP) и транка android-gw (сотовый шлюз) лежат в config/pjsip.conf.")
 
 
 if __name__ == "__main__":

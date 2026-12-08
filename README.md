@@ -32,6 +32,7 @@ flowchart LR
 - [Phone screens](#phone-screens)
 - [Languages](#languages)
 - [Agent calls](#agent-calls)
+- [Cell phone gateway](#cell-phone-gateway)
 - [Security](#security)
 - [Limitations](#limitations)
 - [Acknowledgments](#acknowledgments)
@@ -45,7 +46,7 @@ flowchart LR
 - A number that does not exist is announced ("There is no number 7...") with the numbers to dial instead, and the call ends. Dialing on the phone is described under "Limitations".
 - On the phone screen: answer permissions, agent questions and simple forms, stop a task, an idle summary, quick dial (see "Phone features").
 - Token usage and cost of voice requests, per period and per project, in the panel.
-- Almost every setting is in the panel: phone network and gateway, auto-answer, message lamp, screen push, ring template, quick dial numbers, agent question limits, the "working" interval, the Whisper model and how project names are spoken; a restart button applies the settings that need it.
+- Almost every setting is in the panel: phone network and gateway, auto-answer, message lamp, screen push, ring template, quick dial numbers, agent question limits, the "working" interval, the Whisper model, how project names are spoken, and the cell gateway (default channel, allowed numbers, PIN, outgoing calls); a restart button applies the settings that need it.
 - Session numbers: give any session its own number 300–399 from the **Session codes** tab (one click, the number is assigned automatically), with its own mode, model and effort. The **Phone book** tab lists every number you can dial.
 - Agent questions by phone: opencode forms (several questions with options, multi-select, custom option, yes/no) and questions sent with `phone_call.py`. Options are chosen by digit or by voice, and any digit interrupts playback.
 - Staying on the line: after dictation the bridge stays on the line and reads the answer in the same call (it says "working" every 10 seconds); permissions and agent questions are asked there too. If the task takes longer than `stay_on_line_sec` (default 30, panel tab "Agent calls"; 0 means always call back) or you press `#`, the bridge says it will call back and calls later. If you hang up yourself, the answer also arrives as a call.
@@ -56,6 +57,7 @@ flowchart LR
 - Choice of mode (Plan/Build), model and effort; voice choice, pronunciation dictionary, answer history, speech cache.
 - Web control panel: `http://127.0.0.1:8090` (tabs: overview, phone book, session codes, phone, agent and model, agent calls, voice, pronunciation, integrations, history, log).
 - Two languages: Russian and English. The voice/phone language (menu, phrases, recognition, synthesis) and the panel language are chosen independently (see "Languages").
+- Optional cell phone gateway: an Android phone with android-voice-sip-agent lets you call the agent from your cell phone (the bridge calls back the same number), protected by an allowed-numbers list and a PIN, and lets the SIP phone dial any number by `9` + number (see "Cell phone gateway").
 - Works without a GPU (Silero on CPU, RVC switches off automatically).
 
 ## Screenshots
@@ -267,6 +269,10 @@ python scripts/phone_call.py get <id>
 - Limits: text up to 800 characters, up to 6 options, up to 20 unanswered questions, entries older than a day expire.
 - Do not disturb (panel tab "Agent calls", or number 230): agent questions go to voicemail, answers do not ring the phone and stay in the history. The ntfy topic address is on the same tab: a push arrives on your mobile when an answer or question was missed.
 
+## Cell phone gateway
+
+An Android phone running [android-voice-sip-agent](https://github.com/sparkcyf/android-voice-sip-agent) can join Asterisk as a SIP trunk. The bridge then calls your cell phone instead of the desk phone (panel: Phone, Mobile gateway), you can call the agent menu from your cell phone (answers come back to the channel the request came from), and the SIP phone can dial any number by `9` + number once outgoing calls are switched on in the panel. Incoming cell calls are refused unless the number is on the allowed list, and an optional PIN is asked before the menu. Voice only, one call at a time, billed by your carrier. Setup, security notes and limits: [docs/cellular-gateway.md](docs/cellular-gateway.md).
+
 ## Security
 
 - The files `config/pjsip.conf`, `config/ari.conf`, `config/SEP*.cnf.xml` and `bridge/settings.json` contain passwords and are not committed (`.gitignore`). The repository holds only `*.example` templates.
@@ -274,6 +280,7 @@ python scripts/phone_call.py get <id>
 - Anyone who knows the panel password can make the phone ring through `/api/agent/call`. The password in `~/.config/opencode-voip/phone.json` is stored in plain text, restrict the file permissions.
 - The phone XML server (port 8092) admits only the phone and PC addresses.
 - The TFTP server serves only phone files (`.xml`, `.png`, `.jar`...) and never serves PBX configs with passwords (`*.conf`).
+- Cell gateway: incoming calls from a cell phone are refused unless the caller is on the allowed list, and caller numbers can be spoofed, so set a PIN (see [docs/cellular-gateway.md](docs/cellular-gateway.md)).
 - The agent can run commands in your projects. Voice permissions go to the phone that controls the session, but speech recognition makes mistakes: do not answer "always" to just anything.
 
 ## Limitations
@@ -299,5 +306,6 @@ python scripts/phone_call.py get <id>
 - [RVC](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI): voice conversion.
 - [ntfy](https://ntfy.sh): push notifications.
 - [Impeccable](https://github.com/pbakaus/impeccable) by Paul Bakaus: the design vocabulary behind the redesigned control panel (Apache 2.0).
+- [android-voice-sip-agent](https://github.com/sparkcyf/android-voice-sip-agent) by sparkcyf: the Android app that turns a cell phone into a SIP gateway. It is a separate project (GPL-2.0); its code is not used here.
 - [claude-call](https://github.com/caiovicentino/claude-call) and [claude-phone](https://github.com/risingpower/claude-phone): the ideas for voicemail, the operator line, and staying on the line during long tasks. Their code is not used here.
 - Cisco 7911 phones and the Asterisk PJSIP stack that make the phone side work.

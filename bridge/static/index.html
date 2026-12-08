@@ -411,6 +411,21 @@
         <div class="row"><button class="primary" data-save="sf_beh" data-msg="behmsg">Сохранить</button></div>
         <div id="behmsg" class="msg" role="status"></div>
       </div>
+      <div class="panel" id="sf_cell">
+        <h3>Мобильный шлюз</h3>
+        <p class="help">Сотовый телефон с приложением android-voice-sip-agent как второй канал: мост может звонить вам на сотовый, а вы можете позвонить с сотового в меню агента. Подробности и риски: docs/cellular-gateway.ru.md. Работает только голос, один звонок за раз.</p>
+        <div class="fields">
+          <div class="field"><label for="s_callvia">Куда звонит мост по умолчанию</label><select id="s_callvia" data-set="call_via"><option value="phone">На телефон (Cisco)</option><option value="cell">На сотовый</option></select><span class="hint">Ответы на ваши запросы возвращаются туда, откуда вы позвонили. Этот выбор действует для звонков без запроса: вопросы агента, проверочный звонок. Автоответа на сотовом нет.</span></div>
+          <div class="field"><label for="s_cellnum">Ваш сотовый номер</label><input id="s_cellnum" type="text" data-set="cell_number" placeholder="+79001234567"><span class="hint">Нужен, если сотовый выбран по умолчанию. На звонок с сотового мост перезванивает на номер, с которого вы звонили.</span></div>
+          <div class="field"><label for="s_celltrunk">Имя транка в Asterisk</label><input id="s_celltrunk" type="text" data-set="cell_trunk"><span class="hint">Обычно android-gw: так телефон регистрируется в config/pjsip.conf.</span></div>
+          <div class="field"><label for="s_cellpin">PIN для входящих с сотового</label><input id="s_cellpin" type="password" autocomplete="new-password" data-set="cell_pin"><span class="hint">4–8 цифр. Номер звонящего можно подделать, поэтому лучше включить PIN. Мост просит ввести его цифрами и решёткой.</span></div>
+          <div class="field full"><label for="s_cellallowed">Разрешённые номера</label><textarea id="s_cellallowed" rows="3" data-set="cell_allowed" data-kind="lines" placeholder="+79001234567"></textarea><span class="hint">По номеру в строке. Входящие с других номеров отклоняются. Пусто: входящие с сотового не принимаются вообще.</span></div>
+          <div class="field full"><label class="switch"><span><strong>Звонки с телефона наружу</strong><span class="help" style="display:block">Набор «9» и номер на SIP-телефоне звонит через сотовый шлюз на любой номер. Каждый такой звонок платный по тарифу оператора; одновременно идёт один звонок. Выключено по умолчанию.</span></span><input type="checkbox" data-set="dial_out"></label></div>
+          <div class="field full"><label class="switch"><span><strong>Сбросить PIN</strong><span class="help" style="display:block">Отметьте и сохраните, чтобы убрать PIN. Без PIN входящие защищает только белый список.</span></span><input type="checkbox" data-set="clear_cell_pin"></label></div>
+        </div>
+        <div class="row"><button class="primary" data-save="sf_cell" data-msg="cellmsg">Сохранить</button></div>
+        <div id="cellmsg" class="msg" role="status"></div>
+      </div>
       <div class="panel" id="sf_quick">
         <h3>Быстрый набор</h3>
         <p class="help">Номера в меню «Быстрый набор» на телефоне (Службы → Быстрый набор), через запятую, до 10.</p>
@@ -803,15 +818,20 @@ function fillSetForms(s) {
     const v = s[el.dataset.set];
     if (el.type === "checkbox") el.checked = !!v;
     else if (el.dataset.kind === "aliases") el.value = Object.entries(v || {}).map(([a, b]) => `${a} = ${b}`).join("\n");
+    else if (el.dataset.kind === "lines") el.value = Array.isArray(v) ? v.join("\n") : "";
+    else if (el.type === "password") el.value = "";
     else el.value = v == null ? "" : v;
   });
+  if (s.cell_pin_set !== undefined) $("s_cellpin").placeholder = s.cell_pin_set ? T("PIN задан; оставьте пустым, чтобы не менять") : T("не задан");
 }
 async function loadSetForms() {
   try { fillSetForms(await j("/api/settings")); } catch (e) { /* покажется при сохранении */ }
 }
 document.querySelectorAll("[data-save]").forEach(btn => btn.addEventListener("click", async () => {
   const body = {};
-  $(btn.dataset.save).querySelectorAll("[data-set]").forEach(el => { body[el.dataset.set] = el.type === "checkbox" ? el.checked : el.value; });
+  $(btn.dataset.save).querySelectorAll("[data-set]").forEach(el => {
+    body[el.dataset.set] = el.type === "checkbox" ? el.checked : el.dataset.kind === "lines" ? el.value.split("\n").map(x => x.trim()).filter(Boolean) : el.value;
+  });
   try { fillSetForms(await put("/api/settings", body)); say(btn.dataset.msg, T("Сохранено."), "ok"); }
   catch (e) { say(btn.dataset.msg, e.message, "err"); }
 }));
